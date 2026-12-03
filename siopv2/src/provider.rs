@@ -95,9 +95,9 @@ impl Provider {
     /// a Trust Chain to a Trust Anchor the caller trusts. The key is chosen as [`oid4vc_core::jwt::decode_with_jwks`]
     /// does; a `kid` is not resolved as a DID URL.
     ///
-    /// The Request Object is refused when its `iss` names another client (the Client Identifier, with or without the
-    /// `openid_federation:` prefix, is accepted), or its `exp` is past. A request without a Request Object is refused:
-    /// it carries no signature to verify.
+    /// The Request Object is refused when its `exp` is past or its `nbf` is to come (both optional). Its `iss` is
+    /// ignored: "if it is present, the Wallet MUST ignore it" (OpenID4VP 1.0, Section 5). A request without a Request
+    /// Object is refused: it carries no signature to verify.
     ///
     /// `client_metadata` and `client_metadata_uri` are removed from the returned request: "The client_metadata
     /// parameter, if present in the Authorization Request, MUST be ignored when this Client Identifier Prefix is used".
@@ -127,7 +127,7 @@ impl Provider {
                 // The claims are left out of the error: they are the verifier's request.
                 let authorization_request: AuthorizationRequest<Object> = serde_json::from_value(claims)
                     .map_err(|_| anyhow::anyhow!("The Request Object is not an authorization request."))?;
-                ensure_issued_by_client(&authorization_request.body.rfc7519_claims, &client_id)?;
+                ensure_valid_now(&authorization_request.body.rfc7519_claims)?;
                 Ok(authorization_request)
             })
             .await?;
@@ -307,21 +307,20 @@ fn ensure_not_federation(client_id: &str) -> Result<()> {
     Ok(())
 }
 
-/// Refuses a Request Object whose `iss` names another client than `client_id` (with or without the
-/// `openid_federation:` prefix, as OpenID Federation 1.0 names the Relying Party by its Entity Identifier), or whose
-/// `exp` is past. Both are optional.
-fn ensure_issued_by_client(claims: &oid4vc_core::RFC7519Claims, client_id: &str) -> Result<()> {
-    if let Some(iss) = &claims.iss {
-        let entity_id = client_id.strip_prefix("openid_federation:");
-        anyhow::ensure!(
-            iss == client_id || entity_id == Some(iss.as_str()),
-            "The Request Object's `iss` is not its Client Identifier; it is not processed."
-        );
-    }
+/// How far the `nbf` of a Request Object may lie ahead of the wallet's clock, which can run behind the Verifier's.
+const NOT_BEFORE_LEEWAY_SECONDS: i64 = 60;
+
+/// Refuses a Request Object whose `exp` is past, or whose `nbf` is to come (RFC 7519, Sections 4.1.4 and 4.1.5). Both
+/// are optional. Its `iss` is not looked at: "if it is present, the Wallet MUST ignore it" (OpenID4VP 1.0, Section 5).
+fn ensure_valid_now(claims: &oid4vc_core::RFC7519Claims) -> Result<()> {
+    let now = chrono::Utc::now().timestamp();
     if let Some(exp) = claims.exp {
+        anyhow::ensure!(exp > now, "The Request Object has expired; it is not processed.");
+    }
+    if let Some(nbf) = claims.nbf {
         anyhow::ensure!(
-            exp > chrono::Utc::now().timestamp(),
-            "The Request Object has expired; it is not processed."
+            nbf <= now + NOT_BEFORE_LEEWAY_SECONDS,
+            "The Request Object is not valid yet (`nbf`); it is not processed."
         );
     }
     Ok(())
@@ -702,10 +701,16 @@ mod tests {
     }
 
     #[tokio::test]
-    async fn a_request_object_issued_by_its_client_and_not_expired_is_accepted() {
-        let future = chrono::Utc::now().timestamp() + 60;
-        for iss in [FEDERATION_CLIENT_ID, "https://verifier.example"] {
-            let claims = serde_json::json!({ "iss": iss, "exp": future });
+    async fn a_request_object_valid_now_is_accepted_whatever_its_iss() {
+        let now = chrono::Utc::now().timestamp();
+        // OpenID4VP 1.0, Section 5: the Wallet MUST ignore `iss`.
+        for iss in [
+            FEDERATION_CLIENT_ID,
+            "https://verifier.example",
+            "https://other.example",
+        ] {
+            // An `nbf` within the leeway is accepted, for a wallet clock running behind.
+            let claims = serde_json::json!({ "iss": iss, "exp": now + 60, "nbf": now + 30 });
             let (request_object, jwks) =
                 signed_request_object(FEDERATION_CLIENT_ID, "oauth-authz-req+jwt", claims).await;
             assert!(
@@ -718,15 +723,11 @@ mod tests {
     }
 
     #[tokio::test]
-    async fn a_request_object_issued_by_another_client_or_expired_is_refused() {
-        let past = chrono::Utc::now().timestamp() - 60;
+    async fn a_request_object_expired_or_not_valid_yet_is_refused() {
+        let now = chrono::Utc::now().timestamp();
         for (claims, expected) in [
-            (serde_json::json!({ "iss": "https://other.example" }), "`iss`"),
-            (
-                serde_json::json!({ "iss": "openid_federation:https://other.example" }),
-                "`iss`",
-            ),
-            (serde_json::json!({ "exp": past }), "expired"),
+            (serde_json::json!({ "exp": now - 60 }), "expired"),
+            (serde_json::json!({ "nbf": now + 3600, "exp": now + 7200 }), "`nbf`"),
         ] {
             let (request_object, jwks) =
                 signed_request_object(FEDERATION_CLIENT_ID, "oauth-authz-req+jwt", claims.clone()).await;
