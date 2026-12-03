@@ -6,7 +6,8 @@ use crate::credential_issuer::credential_configurations_supported::{
     AlgIdentifier, CredentialConfigurationsSupportedObject,
 };
 use crate::credential_issuer::{
-    authorization_server_metadata::AuthorizationServerMetadata, credential_issuer_metadata::CredentialIssuerMetadata,
+    authorization_server_metadata::AuthorizationServerMetadata,
+    credential_issuer_identifier::CredentialIssuerIdentifier, credential_issuer_metadata::CredentialIssuerMetadata,
 };
 use crate::credential_offer::CredentialOfferParameters;
 use crate::credential_request::{CredentialIdentifierOrCredentialConfigurationId, CredentialRequest};
@@ -587,7 +588,7 @@ impl Wallet {
         }
 
         proof_builder = proof_builder
-            .aud(credential_issuer_metadata.credential_issuer)
+            .aud(credential_issuer_metadata.credential_issuer.clone())
             .iat(chrono::Utc::now().timestamp());
 
         if let Some(nonce) = nonce {
@@ -612,8 +613,11 @@ impl Wallet {
         });
 
         let credential_request = CredentialRequest {
-            credential_identifier_or_credential_configuration_id:
-                CredentialIdentifierOrCredentialConfigurationId::CredentialConfigurationId(credential_configuration_id),
+            credential_identifier_or_credential_configuration_id: credential_to_request(
+                token_response,
+                &credential_issuer_metadata.credential_issuer,
+                credential_configuration_id,
+            ),
             proofs,
         };
 
@@ -833,6 +837,33 @@ fn with_retries(client: ClientBuilder) -> ClientWithMiddleware {
     client
         .with(RetryTransientMiddleware::new_with_policy(retry_policy))
         .build()
+}
+
+/// What a Credential Request names (OpenID4VCI 1.0, Section 8.2): a `credential_identifier` the Token Response returned
+/// for the Credential Configuration in its `authorization_details`, else the `credential_configuration_id`, which
+/// "MUST NOT be used" once `credential_identifiers` were returned. Details with `locations` count only when they name
+/// the Credential Issuer, as written: the identifiers of another issuer's Credential Datasets are not this one's.
+fn credential_to_request(
+    token_response: &TokenResponse,
+    credential_issuer: &CredentialIssuerIdentifier,
+    credential_configuration_id: String,
+) -> CredentialIdentifierOrCredentialConfigurationId {
+    token_response
+        .authorization_details
+        .iter()
+        .flatten()
+        .filter(|details| details.credential_configuration_id == credential_configuration_id)
+        .filter(|details| {
+            details
+                .locations
+                .as_ref()
+                .is_none_or(|locations| locations.contains(credential_issuer))
+        })
+        .find_map(|details| details.credential_identifiers.as_ref()?.first().cloned())
+        .map(CredentialIdentifierOrCredentialConfigurationId::CredentialIdentifier)
+        .unwrap_or(
+            CredentialIdentifierOrCredentialConfigurationId::CredentialConfigurationId(credential_configuration_id),
+        )
 }
 
 #[cfg(test)]
@@ -1083,6 +1114,124 @@ pub mod tests {
                 proof_audience_for(identifier, "https://credential-issuer.example.com/credential").await,
                 serde_json::json!(identifier)
             );
+        }
+    }
+
+    /// The Credential Request body the wallet sends for `configuration` after a Token Response with
+    /// `authorization_details`.
+    async fn credential_request_after(authorization_details: Option<serde_json::Value>) -> serde_json::Value {
+        credential_request_to("https://example.com", authorization_details).await
+    }
+
+    /// The same, for the Credential Issuer `credential_issuer`.
+    async fn credential_request_to(
+        credential_issuer: &str,
+        authorization_details: Option<serde_json::Value>,
+    ) -> serde_json::Value {
+        let wallet: Wallet = Wallet::new(
+            Arc::new(TestSubject::default()),
+            vec!["did:test"],
+            vec![Algorithm::EdDSA],
+        )
+        .unwrap()
+        .with_http_client(local_http_client());
+        let mut token_response = serde_json::json!({ "access_token": "access-token", "token_type": "bearer" });
+        if let Some(authorization_details) = authorization_details {
+            token_response["authorization_details"] = authorization_details;
+        }
+        let token_response: TokenResponse = serde_json::from_value(token_response).unwrap();
+
+        let mock_server = MockServer::start().await;
+        Mock::given(method("POST"))
+            .and(path("/credential"))
+            .respond_with(ResponseTemplate::new(400))
+            .mount(&mock_server)
+            .await;
+        let metadata = CredentialIssuerMetadata {
+            credential_issuer: credential_issuer.parse().unwrap(),
+            credential_endpoint: format!("{}/credential", mock_server.uri()).parse().unwrap(),
+            ..Default::default()
+        };
+
+        // The issuer's answer does not matter here, only what the wallet sent.
+        let _ = wallet
+            .get_credential(
+                metadata,
+                &token_response,
+                None,
+                "configuration".to_string(),
+                &CredentialConfigurationsSupportedObject::default(),
+                false,
+            )
+            .await;
+
+        let requests = mock_server.received_requests().await.unwrap();
+        serde_json::from_slice(&requests[0].body).unwrap()
+    }
+
+    #[tokio::test]
+    async fn credential_request_names_the_credential_identifier_the_token_response_returned() {
+        // "credential_identifier: REQUIRED when an Authorization Details of type openid_credential was returned from
+        // the Token Response. [...] When this parameter is used, the credential_configuration_id MUST NOT be
+        // present." (Section 8.2)
+        let request = credential_request_after(Some(serde_json::json!([
+            {
+                "type": "openid_credential",
+                "credential_configuration_id": "other",
+                "credential_identifiers": ["other-dataset"]
+            },
+            {
+                "type": "openid_credential",
+                "credential_configuration_id": "configuration",
+                "credential_identifiers": ["dataset-1", "dataset-2"]
+            }
+        ])))
+        .await;
+        assert_eq!(request["credential_identifier"], "dataset-1");
+        assert!(request.get("credential_configuration_id").is_none());
+    }
+
+    #[tokio::test]
+    async fn credential_request_names_a_credential_identifier_for_the_credential_issuer_only() {
+        let authorization_details = serde_json::json!([
+            {
+                "type": "openid_credential",
+                "locations": ["https://issuer-a.example.com"],
+                "credential_configuration_id": "configuration",
+                "credential_identifiers": ["dataset-a"]
+            },
+            {
+                "type": "openid_credential",
+                "locations": ["https://issuer-b.example.com"],
+                "credential_configuration_id": "configuration",
+                "credential_identifiers": ["dataset-b"]
+            }
+        ]);
+        let request = credential_request_to("https://issuer-b.example.com", Some(authorization_details.clone())).await;
+        assert_eq!(request["credential_identifier"], "dataset-b");
+
+        // Details for other Credential Issuers only: the configuration, as without identifiers.
+        let request = credential_request_to("https://issuer-c.example.com", Some(authorization_details)).await;
+        assert_eq!(request["credential_configuration_id"], "configuration");
+        assert!(request.get("credential_identifier").is_none());
+    }
+
+    #[tokio::test]
+    async fn credential_request_names_the_configuration_without_credential_identifiers_for_it() {
+        // "credential_configuration_id: REQUIRED if a credential_identifiers parameter was not returned from the Token
+        // Response as part of the authorization_details parameter." (Section 8.2)
+        for authorization_details in [
+            None,
+            Some(serde_json::json!([])),
+            Some(serde_json::json!([{
+                "type": "openid_credential",
+                "credential_configuration_id": "other",
+                "credential_identifiers": ["other-dataset"]
+            }])),
+        ] {
+            let request = credential_request_after(authorization_details).await;
+            assert_eq!(request["credential_configuration_id"], "configuration");
+            assert!(request.get("credential_identifier").is_none());
         }
     }
 
