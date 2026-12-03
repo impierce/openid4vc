@@ -1,5 +1,5 @@
 use anyhow::Result;
-use jsonwebtoken::Algorithm;
+use jsonwebtoken::{Algorithm, jwk::JwkSet};
 use oid4vc_core::{
     Subject, SubjectSyntaxType,
     authorization_request::{AuthorizationRequest, Object},
@@ -36,6 +36,22 @@ impl ProviderManager {
     pub async fn validate_request(&self, authorization_request: String) -> Result<AuthorizationRequest<Object>> {
         tracing::debug!("ProviderManager: validating request");
         self.provider.validate_request(authorization_request).await
+    }
+
+    /// See [`Provider::validate_request_with_keys`].
+    pub async fn validate_request_with_keys<F, Fut>(
+        &self,
+        authorization_request: String,
+        keys_of: F,
+    ) -> Result<AuthorizationRequest<Object>>
+    where
+        F: FnOnce(String) -> Fut,
+        Fut: Future<Output = Result<JwkSet>>,
+    {
+        tracing::debug!("ProviderManager: validating request with keys of its client");
+        self.provider
+            .validate_request_with_keys(authorization_request, keys_of)
+            .await
     }
 
     pub async fn get_matching_signing_algorithm<E: Extension>(

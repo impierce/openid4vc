@@ -1,5 +1,5 @@
 use anyhow::Result;
-use jsonwebtoken::Algorithm;
+use jsonwebtoken::{Algorithm, jwk::JwkSet};
 use oid4vc_core::utils::form_urlencoded::to_form_urlencoded_string;
 use oid4vc_core::{
     SubjectSyntaxType, Validator,
@@ -65,45 +65,108 @@ impl Provider {
     /// A Request Object is verified with the key its `kid` names. When the Client Identifier is a DID, that key has to
     /// be one of that DID. A request with its parameters in the open is not signed at all, and a Client Identifier
     /// that is not a DID is not authenticated here: whether to accept either is the caller's decision.
+    ///
+    /// A Client Identifier with the `openid_federation:` prefix is refused: its Request Object has to be signed with
+    /// the keys of its Trust Chain, see [`Self::validate_request_with_keys`].
     #[tracing::instrument(level = "debug", err, skip(self, authorization_request))]
     pub async fn validate_request(&self, authorization_request: String) -> Result<AuthorizationRequest<Object>> {
         tracing::debug!("Validating SIOPv2 authorization request");
+        if let Ok(authorization_request) = authorization_request.parse::<AuthorizationRequest<Object>>() {
+            ensure_not_federation(&authorization_request.body.client_id)?;
+            tracing::info!(client_id = %authorization_request.body.client_id, "Successfully validated SIOPv2 authorization request");
+            return Ok(authorization_request);
+        }
         let validator = Validator::Subject(self.subject.clone());
+        self.validate_request_object(authorization_request, async |client_id, request_object| {
+            ensure_not_federation(&client_id)?;
+            ensure_signed_by_client(&request_object, &client_id)?;
+            validator.decode(request_object).await
+        })
+        .await
+    }
 
-        let authorization_request = if let Ok(authorization_request) =
-            authorization_request.parse::<AuthorizationRequest<Object>>()
+    /// Like [`Self::validate_request`], for a Client Identifier whose keys the caller looks up, such as an OpenID
+    /// Federation Entity Identifier (`openid_federation:`, [OpenID4VP 1.0, Section
+    /// 5.9.3](https://openid.net/specs/openid-4-verifiable-presentations-1_0.html#section-5.9.3)).
+    ///
+    /// `keys_of` gets the Client Identifier of the request, prefix included, and returns the keys its Request Object
+    /// has to be signed with. The Client Identifier is not authenticated yet, and anyone can put any in a request:
+    /// `keys_of` must take the keys from where the client published them for that identifier, such as the metadata of
+    /// a Trust Chain to a Trust Anchor the caller trusts. The key is chosen as [`oid4vc_core::jwt::decode_with_jwks`]
+    /// does; a `kid` is not resolved as a DID URL.
+    ///
+    /// The Request Object is refused when its `iss` names another client (the Client Identifier, with or without the
+    /// `openid_federation:` prefix, is accepted), or its `exp` is past. A request without a Request Object is refused:
+    /// it carries no signature to verify.
+    ///
+    /// `client_metadata` and `client_metadata_uri` are removed from the returned request: "The client_metadata
+    /// parameter, if present in the Authorization Request, MUST be ignored when this Client Identifier Prefix is used".
+    /// Before converting the request to an extension's, the caller puts the metadata it resolved for the client in
+    /// `body.extension` (as `client_metadata`).
+    #[tracing::instrument(level = "debug", err, skip(self, authorization_request, keys_of))]
+    pub async fn validate_request_with_keys<F, Fut>(
+        &self,
+        authorization_request: String,
+        keys_of: F,
+    ) -> Result<AuthorizationRequest<Object>>
+    where
+        F: FnOnce(String) -> Fut,
+        Fut: Future<Output = Result<JwkSet>>,
+    {
+        tracing::debug!("Validating SIOPv2 authorization request with keys of its client");
+        let has_request_object = AuthorizationRequest::<ByValue>::from_str(&authorization_request).is_ok()
+            || AuthorizationRequest::<ByReference>::from_str(&authorization_request).is_ok();
+        anyhow::ensure!(
+            has_request_object,
+            "The authorization request has no Request Object; its client cannot be authenticated with keys."
+        );
+        let mut authorization_request = self
+            .validate_request_object(authorization_request, async |client_id, request_object| {
+                let jwks = keys_of(client_id.clone()).await?;
+                let claims: serde_json::Value = oid4vc_core::jwt::decode_with_jwks(&request_object, &jwks)?;
+                // The claims are left out of the error: they are the verifier's request.
+                let authorization_request: AuthorizationRequest<Object> = serde_json::from_value(claims)
+                    .map_err(|_| anyhow::anyhow!("The Request Object is not an authorization request."))?;
+                ensure_issued_by_client(&authorization_request.body.rfc7519_claims, &client_id)?;
+                Ok(authorization_request)
+            })
+            .await?;
+        if let Some(extension) = authorization_request.body.extension.as_object_mut() {
+            extension.remove("client_metadata");
+            extension.remove("client_metadata_uri");
+        }
+        Ok(authorization_request)
+    }
+
+    /// Reads the Request Object of a request passed by value (`request`) or by reference (`request_uri`), checks its
+    /// `typ`, decodes it with `decode` (given the Client Identifier of the request and the Request Object) and checks
+    /// that the Request Object names the same Client Identifier.
+    async fn validate_request_object(
+        &self,
+        authorization_request: String,
+        decode: impl AsyncFnOnce(String, String) -> Result<AuthorizationRequest<Object>>,
+    ) -> Result<AuthorizationRequest<Object>> {
+        let (client_id, request_object) = if let Ok(authorization_request) =
+            AuthorizationRequest::<ByValue>::from_str(&authorization_request)
         {
-            authorization_request
+            let client_id = authorization_request.body.client_id().clone();
+            (client_id, authorization_request.body.request)
+        } else if let Ok(authorization_request) = AuthorizationRequest::<ByReference>::from_str(&authorization_request)
+        {
+            let client_id = authorization_request.body.client_id().clone();
+            let builder = self.client.get(authorization_request.body.request_uri.clone());
+            // The `request_uri` is left out of the error: it gives access to the request.
+            let response = builder.send().await.map_err(|error| match error {
+                reqwest_middleware::Error::Reqwest(error) => anyhow::Error::new(error.without_url()),
+                reqwest_middleware::Error::Middleware(error) => error,
+            })?;
+            (client_id, oid4vc_core::read_text(response).await?)
         } else {
-            let (client_id, authorization_request) =
-                if let Ok(authorization_request) = AuthorizationRequest::<ByValue>::from_str(&authorization_request) {
-                    let client_id = authorization_request.body.client_id().clone();
-                    ensure_request_object_typ(&authorization_request.body.request)?;
-                    ensure_signed_by_client(&authorization_request.body.request, &client_id)?;
-                    let authorization_request: AuthorizationRequest<Object> =
-                        validator.decode(authorization_request.body.request.to_owned()).await?;
-
-                    (client_id, authorization_request)
-                } else if let Ok(authorization_request) =
-                    AuthorizationRequest::<ByReference>::from_str(&authorization_request)
-                {
-                    let client_id = authorization_request.body.client_id().clone();
-                    let builder = self.client.get(authorization_request.body.request_uri.clone());
-                    let request_value = oid4vc_core::read_text(builder.send().await?).await?;
-                    ensure_request_object_typ(&request_value)?;
-                    ensure_signed_by_client(&request_value, &client_id)?;
-                    let authorization_request: AuthorizationRequest<Object> = validator.decode(request_value).await?;
-
-                    (client_id, authorization_request)
-                } else {
-                    return Err(anyhow::anyhow!("Invalid SIOPv2 authorization request format."));
-                };
-            anyhow::ensure!(
-                authorization_request.body.client_id == *client_id,
-                "Client id mismatch."
-            );
-            authorization_request
+            return Err(anyhow::anyhow!("Invalid SIOPv2 authorization request format."));
         };
+        ensure_request_object_typ(&request_object)?;
+        let authorization_request = decode(client_id.clone(), request_object).await?;
+        anyhow::ensure!(authorization_request.body.client_id == client_id, "Client id mismatch.");
 
         tracing::info!(client_id = %authorization_request.body.client_id, "Successfully validated SIOPv2 authorization request");
         Ok(authorization_request)
@@ -231,6 +294,36 @@ fn ensure_signed_by_client(request_object: &str, client_id: &str) -> Result<()> 
         signer == client_did,
         "The Request Object is not signed with a key of its Client Identifier; it is not processed."
     );
+    Ok(())
+}
+
+/// Refuses an `openid_federation:` Client Identifier on a path that authenticates no client by its Trust Chain: anyone
+/// could sign a request in the name of any Entity Identifier.
+fn ensure_not_federation(client_id: &str) -> Result<()> {
+    anyhow::ensure!(
+        !client_id.starts_with("openid_federation:"),
+        "A Client Identifier with the `openid_federation:` prefix is authenticated with the keys of its Trust Chain."
+    );
+    Ok(())
+}
+
+/// Refuses a Request Object whose `iss` names another client than `client_id` (with or without the
+/// `openid_federation:` prefix, as OpenID Federation 1.0 names the Relying Party by its Entity Identifier), or whose
+/// `exp` is past. Both are optional.
+fn ensure_issued_by_client(claims: &oid4vc_core::RFC7519Claims, client_id: &str) -> Result<()> {
+    if let Some(iss) = &claims.iss {
+        let entity_id = client_id.strip_prefix("openid_federation:");
+        anyhow::ensure!(
+            iss == client_id || entity_id == Some(iss.as_str()),
+            "The Request Object's `iss` is not its Client Identifier; it is not processed."
+        );
+    }
+    if let Some(exp) = claims.exp {
+        anyhow::ensure!(
+            exp > chrono::Utc::now().timestamp(),
+            "The Request Object has expired; it is not processed."
+        );
+    }
     Ok(())
 }
 
@@ -448,5 +541,254 @@ mod tests {
                 .await
                 .is_err()
         );
+    }
+
+    const FEDERATION_CLIENT_ID: &str = "openid_federation:https://verifier.example";
+
+    /// A Request Object the test subject signs, with this `typ` and these claims on top of a SIOPv2 request of
+    /// `client_id`, and the JWK Set with the subject's key under its `kid`.
+    async fn signed_request_object(client_id: &str, typ: &str, claims: serde_json::Value) -> (String, JwkSet) {
+        let subject = Arc::new(TestSubject::new("did:test:123".to_string(), "key_id".to_string()).unwrap());
+        let header = jsonwebtoken::Header {
+            typ: Some(typ.to_string()),
+            ..jsonwebtoken::Header::new(Algorithm::EdDSA)
+        };
+        let mut request = serde_json::json!({
+            "scope": "openid",
+            "response_type": "id_token",
+            "client_id": client_id,
+            "redirect_uri": "https://verifier.example/cb",
+            "response_mode": "direct_post",
+            "client_metadata": {
+                "subject_syntax_types_supported": ["did:test"],
+                "id_token_signing_alg_values_supported": ["EdDSA"]
+            },
+            "nonce": "n-0S6_WzA2Mj"
+        });
+        request
+            .as_object_mut()
+            .unwrap()
+            .extend(claims.as_object().unwrap().clone());
+        let request_object = oid4vc_core::jwt::encode(subject.clone(), header, request, "did:test")
+            .await
+            .unwrap();
+        let kid = jsonwebtoken::decode_header(&request_object).unwrap().kid.unwrap();
+        let mut jwk = oid4vc_core::jwt::public_jwk(
+            &oid4vc_core::Verify::public_key(subject.as_ref(), &kid).await.unwrap(),
+            Algorithm::EdDSA,
+        )
+        .unwrap();
+        jwk.common.key_id = Some(kid);
+        (request_object, JwkSet { keys: vec![jwk] })
+    }
+
+    async fn federation_request_object(client_id: &str) -> (String, JwkSet) {
+        signed_request_object(client_id, "oauth-authz-req+jwt", serde_json::json!({})).await
+    }
+
+    fn encoded(value: &str) -> String {
+        url::form_urlencoded::byte_serialize(value.as_bytes()).collect()
+    }
+
+    fn by_value(client_id: &str, request_object: &str) -> String {
+        format!(
+            "openid://?client_id={}&request={}",
+            encoded(client_id),
+            encoded(request_object)
+        )
+    }
+
+    fn provider() -> Provider {
+        let subject = TestSubject::new("did:test:123".to_string(), "key_id".to_string()).unwrap();
+        Provider::new(Arc::new(subject), vec!["did:test"], vec![Algorithm::EdDSA]).unwrap()
+    }
+
+    async fn with_keys(request: String, jwks: JwkSet) -> Result<AuthorizationRequest<Object>> {
+        provider().validate_request_with_keys(request, async |_| Ok(jwks)).await
+    }
+
+    #[tokio::test]
+    async fn a_request_object_is_verified_with_the_keys_of_its_client() {
+        let (request_object, jwks) = federation_request_object(FEDERATION_CLIENT_ID).await;
+
+        let authorization_request = provider()
+            .validate_request_with_keys(by_value(FEDERATION_CLIENT_ID, &request_object), async |client_id| {
+                assert_eq!(client_id, FEDERATION_CLIENT_ID);
+                Ok(jwks)
+            })
+            .await
+            .unwrap();
+
+        assert_eq!(authorization_request.body.client_id, FEDERATION_CLIENT_ID);
+        // "The client_metadata parameter, if present in the Authorization Request, MUST be ignored" (OpenID4VP 1.0,
+        // Section 5.9.3): the caller puts the metadata of the Trust Chain in its place.
+        assert_eq!(authorization_request.body.extension.get("client_metadata"), None);
+        assert_eq!(authorization_request.body.extension["nonce"], "n-0S6_WzA2Mj");
+    }
+
+    #[tokio::test]
+    async fn a_request_object_by_reference_is_verified_with_the_keys_of_its_client() {
+        use wiremock::{
+            Mock, MockServer, ResponseTemplate,
+            matchers::{method, path},
+        };
+        let (request_object, jwks) = federation_request_object(FEDERATION_CLIENT_ID).await;
+        let mock_server = MockServer::start().await;
+        Mock::given(method("GET"))
+            .and(path("/request"))
+            .respond_with(ResponseTemplate::new(200).set_body_string(request_object))
+            .expect(1)
+            .mount(&mock_server)
+            .await;
+        let request = format!(
+            "openid://?client_id={}&request_uri={}",
+            encoded(FEDERATION_CLIENT_ID),
+            encoded(&format!("{}/request", mock_server.uri()))
+        );
+
+        let authorization_request = provider()
+            .with_http_client(reqwest::Client::new())
+            .validate_request_with_keys(request, async |_| Ok(jwks))
+            .await
+            .unwrap();
+
+        assert_eq!(authorization_request.body.client_id, FEDERATION_CLIENT_ID);
+    }
+
+    #[tokio::test]
+    async fn a_request_object_signed_with_another_key_than_its_client_published_is_refused() {
+        let (request_object, mut jwks) = federation_request_object(FEDERATION_CLIENT_ID).await;
+        let kid = jwks.keys[0].common.key_id.clone();
+        jwks.keys[0] = oid4vc_core::jwt::public_jwk(&[7u8; 32], Algorithm::EdDSA).unwrap();
+        jwks.keys[0].common.key_id = kid;
+
+        let error = with_keys(by_value(FEDERATION_CLIENT_ID, &request_object), jwks)
+            .await
+            .unwrap_err();
+        assert!(format!("{error:#}").contains("InvalidSignature"), "{error:#}");
+
+        // Nor is the `kid` resolved by the subject when the keys are the caller's.
+        let error = with_keys(by_value(FEDERATION_CLIENT_ID, &request_object), JwkSet { keys: vec![] })
+            .await
+            .unwrap_err()
+            .to_string();
+        assert!(error.contains("No key"), "{error}");
+    }
+
+    #[tokio::test]
+    async fn a_request_object_of_another_client_than_the_request_names_is_refused() {
+        let (request_object, jwks) = federation_request_object("openid_federation:https://other.example").await;
+
+        let error = with_keys(by_value(FEDERATION_CLIENT_ID, &request_object), jwks)
+            .await
+            .unwrap_err()
+            .to_string();
+        assert!(error.contains("Client id mismatch"), "{error}");
+    }
+
+    #[tokio::test]
+    async fn a_request_object_is_refused_before_its_keys_are_looked_up_when_its_typ_is_not_a_request_objects() {
+        let (request_object, _) = signed_request_object(FEDERATION_CLIENT_ID, "JWT", serde_json::json!({})).await;
+
+        let error = provider()
+            .validate_request_with_keys(
+                by_value(FEDERATION_CLIENT_ID, &request_object),
+                async |_| -> Result<JwkSet> { panic!("no keys are looked up for a JWT that is no Request Object") },
+            )
+            .await
+            .unwrap_err()
+            .to_string();
+        assert!(error.contains("typ"), "{error}");
+    }
+
+    #[tokio::test]
+    async fn a_request_object_issued_by_its_client_and_not_expired_is_accepted() {
+        let future = chrono::Utc::now().timestamp() + 60;
+        for iss in [FEDERATION_CLIENT_ID, "https://verifier.example"] {
+            let claims = serde_json::json!({ "iss": iss, "exp": future });
+            let (request_object, jwks) =
+                signed_request_object(FEDERATION_CLIENT_ID, "oauth-authz-req+jwt", claims).await;
+            assert!(
+                with_keys(by_value(FEDERATION_CLIENT_ID, &request_object), jwks)
+                    .await
+                    .is_ok(),
+                "{iss}"
+            );
+        }
+    }
+
+    #[tokio::test]
+    async fn a_request_object_issued_by_another_client_or_expired_is_refused() {
+        let past = chrono::Utc::now().timestamp() - 60;
+        for (claims, expected) in [
+            (serde_json::json!({ "iss": "https://other.example" }), "`iss`"),
+            (
+                serde_json::json!({ "iss": "openid_federation:https://other.example" }),
+                "`iss`",
+            ),
+            (serde_json::json!({ "exp": past }), "expired"),
+        ] {
+            let (request_object, jwks) =
+                signed_request_object(FEDERATION_CLIENT_ID, "oauth-authz-req+jwt", claims.clone()).await;
+            let error = with_keys(by_value(FEDERATION_CLIENT_ID, &request_object), jwks)
+                .await
+                .unwrap_err()
+                .to_string();
+            assert!(error.contains(expected), "{claims}: {error}");
+        }
+    }
+
+    #[tokio::test]
+    async fn a_request_object_with_parameters_repeated_outside_it_is_verified() {
+        let (request_object, jwks) = federation_request_object(FEDERATION_CLIENT_ID).await;
+        // RFC 9101, Section 5: parameters may be repeated outside the Request Object for OAuth 2.0 compatibility.
+        let request = format!(
+            "{}&response_type=id_token&redirect_uri={}&scope=openid",
+            by_value(FEDERATION_CLIENT_ID, &request_object),
+            encoded("https://verifier.example/cb")
+        );
+        assert!(request.parse::<AuthorizationRequest<Object>>().is_ok());
+
+        assert!(with_keys(request, jwks).await.is_ok());
+    }
+
+    #[tokio::test]
+    async fn a_request_with_its_parameters_in_the_open_has_no_keys_to_be_verified_with() {
+        let request = "openid://?scope=openid&response_type=id_token\
+            &client_id=openid_federation%3Ahttps%3A%2F%2Fverifier.example\
+            &redirect_uri=https%3A%2F%2Fverifier.example%2Fcb&response_mode=direct_post\
+            &client_metadata=%7B%22subject_syntax_types_supported%22%3A%5B%22did%3Atest%22%5D%7D&nonce=n";
+
+        let error = provider()
+            .validate_request_with_keys(request.to_string(), async |_| -> Result<JwkSet> {
+                panic!("no keys are looked up for an unsigned request")
+            })
+            .await
+            .unwrap_err()
+            .to_string();
+        assert!(error.contains("no Request Object"), "{error}");
+    }
+
+    #[tokio::test]
+    async fn a_federation_client_is_refused_where_no_keys_of_its_trust_chain_are_given() {
+        // Signed, by a key the subject resolves, in the name of an Entity Identifier.
+        let (request_object, _) = federation_request_object(FEDERATION_CLIENT_ID).await;
+        let unsigned = "openid://?scope=openid&response_type=id_token\
+            &client_id=openid_federation%3Ahttps%3A%2F%2Fverifier.example\
+            &redirect_uri=https%3A%2F%2Fverifier.example%2Fcb&response_mode=direct_post\
+            &client_metadata=%7B%22subject_syntax_types_supported%22%3A%5B%22did%3Atest%22%5D%7D&nonce=n";
+
+        for request in [by_value(FEDERATION_CLIENT_ID, &request_object), unsigned.to_string()] {
+            let error = provider().validate_request(request).await.unwrap_err().to_string();
+            assert!(error.contains("Trust Chain"), "{error}");
+        }
+    }
+
+    /// The futures can be awaited where a `Send` future is needed, as in a wallet's reducers.
+    #[allow(dead_code)]
+    fn validation_futures_are_send(provider: &Provider, jwks: JwkSet) {
+        fn send<T: Send>(_: T) {}
+        send(provider.validate_request(String::new()));
+        send(provider.validate_request_with_keys(String::new(), async move |_| Ok(jwks)));
     }
 }
