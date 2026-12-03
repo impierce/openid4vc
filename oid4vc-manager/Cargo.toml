@@ -47,6 +47,6 @@ oid4vc-core = { workspace = true, features = ["test-utils"] }
 ed25519-dalek = { version = "3.0.0", features = ["rand_core"] }
 identity-kit.workspace = true
 rand = "0.10"
-rstest = "0.28"
+rstest = "0.29"
 uuid = { version = "1.4", features = ["v4", "fast-rng"] }
 wiremock = "0.6"
