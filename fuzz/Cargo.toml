@@ -12,8 +12,8 @@ cargo-fuzz = true
 [dependencies]
 async-trait = "0.1"
 futures = "0.3"
-identity-kit = { version = "0.6.0", default-features = false, features = ["did-key", "vc"] }
-jsonwebtoken = { version = "11.1", default-features = false, features = ["rust_crypto"] }
+identity-kit = { version = "0.7.0", default-features = false, features = ["did-key", "vc"] }
+jsonwebtoken = { version = "12.0", default-features = false, features = ["rust_crypto"] }
 libfuzzer-sys = "0.4"
 oid4vc-core = { path = "../oid4vc-core" }
 oid4vci = { path = "../oid4vci" }

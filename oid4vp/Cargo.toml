@@ -20,7 +20,6 @@ oid4vc-core.workspace = true
 oid4vci.workspace = true
 
 anyhow = "1.0"
-chrono.workspace = true
 futures = "0.3"
 getset.workspace = true
 identity-kit = { workspace = true, features = ["vc", "sd-jwt", "secp256k1"] }

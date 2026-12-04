@@ -522,7 +522,7 @@ mod tests {
         let jwt = jsonwebtoken::encode(
             &with_kid(Header::new(Algorithm::HS256), "secret"),
             &json!({}),
-            &jsonwebtoken::EncodingKey::from_secret(b"secret"),
+            &jsonwebtoken::EncodingKey::from_secret(b"secret").unwrap(),
         )
         .unwrap();
         let jwks: JwkSet = serde_json::from_value(json!({
