@@ -3,8 +3,8 @@ use anyhow::{Result, anyhow};
 use base64::{Engine as _, engine::general_purpose::URL_SAFE_NO_PAD};
 use getset::Getters;
 use jsonwebtoken::jwk::{
-    AlgorithmParameters, EllipticCurve, EllipticCurveKeyParameters, EllipticCurveKeyType, Jwk, OctetKeyPairParameters,
-    OctetKeyPairType,
+    AlgorithmParameters, EllipticCurve, EllipticCurveKeyParameters, EllipticCurveKeyType, Jwk, JwkSet, KeyOperations,
+    OctetKeyPairParameters, OctetKeyPairType, PublicKeyUse,
 };
 use jsonwebtoken::{Algorithm, DecodingKey, Header, Validation};
 use serde::Serialize;
@@ -100,6 +100,82 @@ where
 
     let claims = verify(jwt, &DecodingKey::from_jwk(&jwk)?, algorithm)?;
     Ok((claims, jwk))
+}
+
+/// Verifies the signature of a JWT with a key of `jwks` and returns its claims: the key its `kid` names, or, when the
+/// header names none, the only key of the set that fits. Only a key that fits is used: one of the type and curve the
+/// header's algorithm signs with, for signatures (`use` absent or `sig`, `key_ops` absent or with `verify`), and for
+/// that algorithm (`alg` absent or the same). A JWT signed with a shared secret (`HS256` and the like) or with a
+/// critical extension (`crit`) is refused. Keys in the header (`jwk`, `x5c`, `jku`, `x5u`) are not looked at.
+///
+/// Only the signature is verified: claims such as `exp`, `iss` and `aud` are the caller's to check.
+///
+/// For a JWT whose signer published its keys elsewhere, such as the Request Object of an OpenID Federation Relying
+/// Party, verified with "the key material the client published in its metadata" ([OpenID Federation 1.0, Section
+/// 12.1.1.1.2](https://openid.net/specs/openid-federation-1_0.html#section-12.1.1.1.2)). Whose keys `jwks` holds is the
+/// caller's to establish.
+#[tracing::instrument(level = "debug", err, skip(jwt, jwks))]
+pub fn decode_with_jwks<T>(jwt: &str, jwks: &JwkSet) -> Result<T>
+where
+    T: DeserializeOwned,
+{
+    let header = jsonwebtoken::decode_header(jwt)?;
+    ensure_no_critical_extension(jwt)?;
+    let algorithm = header.alg;
+    if matches!(algorithm, Algorithm::HS256 | Algorithm::HS384 | Algorithm::HS512) {
+        return Err(anyhow!(
+            "A JWT signed with a shared secret ({algorithm:?}) is not verified with a JWK Set."
+        ));
+    }
+    let algorithm_name = serde_json::to_value(algorithm)?;
+
+    let mut fitting = jwks.keys.iter().filter(|key| {
+        let for_signatures = matches!(key.common.public_key_use, None | Some(PublicKeyUse::Signature))
+            && key
+                .common
+                .key_operations
+                .as_ref()
+                .is_none_or(|operations| operations.contains(&KeyOperations::Verify));
+        let for_the_algorithm = key
+            .common
+            .key_algorithm
+            .is_none_or(|key_algorithm| serde_json::to_value(key_algorithm).ok().as_ref() == Some(&algorithm_name));
+        let named = header
+            .kid
+            .as_ref()
+            .is_none_or(|kid| key.common.key_id.as_ref() == Some(kid));
+        for_signatures && for_the_algorithm && named && is_key_of(algorithm, key)
+    });
+    let key = match (fitting.next(), fitting.next()) {
+        (Some(key), None) => key,
+        (None, _) => return Err(anyhow!("No key of the JWK Set fits the JWT ({algorithm:?}).")),
+        (Some(_), Some(_)) => {
+            return Err(anyhow!(
+                "More than one key of the JWK Set fits the JWT ({algorithm:?})."
+            ));
+        }
+    };
+
+    verify(jwt, &DecodingKey::from_jwk(key)?, algorithm)
+}
+
+/// Whether `key` is of the type and curve `algorithm` signs with.
+fn is_key_of(algorithm: Algorithm, key: &Jwk) -> bool {
+    match (algorithm, &key.algorithm) {
+        (Algorithm::EdDSA, AlgorithmParameters::OctetKeyPair(key)) => key.curve == EllipticCurve::Ed25519,
+        (Algorithm::ES256, AlgorithmParameters::EllipticCurve(key)) => key.curve == EllipticCurve::P256,
+        (Algorithm::ES384, AlgorithmParameters::EllipticCurve(key)) => key.curve == EllipticCurve::P384,
+        (
+            Algorithm::RS256
+            | Algorithm::RS384
+            | Algorithm::RS512
+            | Algorithm::PS256
+            | Algorithm::PS384
+            | Algorithm::PS512,
+            AlgorithmParameters::RSA(_),
+        ) => true,
+        _ => false,
+    }
 }
 
 /// Refuses a JWT whose protected header has a `crit` member, whatever its value. RFC 7515, Section 4.1.11: a JWS with
@@ -317,6 +393,159 @@ mod tests {
         encode_with_jwk(Arc::new(subject), Header::new(Algorithm::EdDSA), claims, "did:test")
             .await
             .unwrap()
+    }
+
+    /// A JWT the test subject signs with EdDSA, with this `kid`, and a JWK Set entry for the subject's key.
+    async fn signed_for_jwks(header: Header, claims: &Value) -> (String, Jwk) {
+        let subject = Arc::new(TestSubject::new("did:test:123".to_string(), "key_id".to_string()).unwrap());
+        let jwk = public_jwk(&subject.public_key("key_id").await.unwrap(), Algorithm::EdDSA).unwrap();
+        let jwt = sign(subject, JsonWebToken::new(header, claims), "did:test")
+            .await
+            .unwrap();
+        (jwt, jwk)
+    }
+
+    fn with_kid(header: Header, kid: &str) -> Header {
+        Header {
+            kid: Some(kid.to_string()),
+            ..header
+        }
+    }
+
+    fn keyed(mut jwk: Jwk, kid: &str) -> Jwk {
+        jwk.common.key_id = Some(kid.to_string());
+        jwk
+    }
+
+    /// Another Ed25519 key.
+    fn other_key() -> Jwk {
+        public_jwk(&[7u8; 32], Algorithm::EdDSA).unwrap()
+    }
+
+    #[tokio::test]
+    async fn decode_with_jwks_verifies_with_the_key_the_kid_names() {
+        let claims = json!({ "client_id": "openid_federation:https://verifier.example" });
+        let (jwt, jwk) = signed_for_jwks(with_kid(Header::new(Algorithm::EdDSA), "signing"), &claims).await;
+        let jwks = JwkSet {
+            keys: vec![keyed(other_key(), "other"), keyed(jwk, "signing")],
+        };
+
+        assert_eq!(decode_with_jwks::<Value>(&jwt, &jwks).unwrap(), claims);
+    }
+
+    #[tokio::test]
+    async fn decode_with_jwks_refuses_a_kid_the_set_lacks_or_names_another_key_with() {
+        let (jwt, jwk) = signed_for_jwks(with_kid(Header::new(Algorithm::EdDSA), "signing"), &json!({})).await;
+
+        let without = JwkSet {
+            keys: vec![keyed(jwk, "other")],
+        };
+        let error = decode_with_jwks::<Value>(&jwt, &without).unwrap_err().to_string();
+        assert!(error.contains("No key"), "{error}");
+
+        let another_key = JwkSet {
+            keys: vec![keyed(other_key(), "signing")],
+        };
+        let error = decode_with_jwks::<Value>(&jwt, &another_key).unwrap_err().to_string();
+        assert!(error.contains("InvalidSignature"), "{error}");
+    }
+
+    #[tokio::test]
+    async fn decode_with_jwks_takes_the_only_fitting_key_when_no_kid_names_one() {
+        let (jwt, jwk) = signed_for_jwks(Header::new(Algorithm::EdDSA), &json!({})).await;
+
+        let only = JwkSet {
+            keys: vec![keyed(jwk.clone(), "signing")],
+        };
+        assert!(decode_with_jwks::<Value>(&jwt, &only).is_ok());
+
+        let two = JwkSet {
+            keys: vec![jwk.clone(), other_key()],
+        };
+        let error = decode_with_jwks::<Value>(&jwt, &two).unwrap_err().to_string();
+        assert!(error.contains("More than one"), "{error}");
+
+        // A key for encryption or for another algorithm does not fit, and leaves the one that does.
+        let mut for_encryption = other_key();
+        for_encryption.common.public_key_use = Some(PublicKeyUse::Encryption);
+        let mut for_es256 = other_key();
+        for_es256.common.key_algorithm = Some(jsonwebtoken::jwk::KeyAlgorithm::ES256);
+        let mut for_eddsa = jwk;
+        for_eddsa.common.key_algorithm = Some(jsonwebtoken::jwk::KeyAlgorithm::EdDSA);
+        let mixed = JwkSet {
+            keys: vec![for_encryption, for_es256, for_eddsa],
+        };
+        assert!(decode_with_jwks::<Value>(&jwt, &mixed).is_ok());
+    }
+
+    #[tokio::test]
+    async fn decode_with_jwks_leaves_keys_of_another_type_or_curve_or_operation_out() {
+        let (jwt, jwk) = signed_for_jwks(Header::new(Algorithm::EdDSA), &json!({})).await;
+        let mut for_encryption: Jwk =
+            serde_json::from_value(json!({ "kty": "OKP", "crv": "Ed25519", "x": jwk_x(&jwk) })).unwrap();
+        for_encryption.common.key_operations = Some(vec![jsonwebtoken::jwk::KeyOperations::Encrypt]);
+        // Keys of a federation entity's `jwks` without `use`: an encryption key and keys for other algorithms.
+        let others: Vec<Jwk> = serde_json::from_value(json!([
+            { "kty": "OKP", "crv": "X25519", "x": URL_SAFE_NO_PAD.encode([9u8; 32]) },
+            {
+                "kty": "EC", "crv": "P-256",
+                "x": "f83OJ3D2xF1Bg8vub9tLe1gHMzV76e8Tus9uPHvRVEU",
+                "y": "x_FEzRu9m36HLN_tue659LNpXW6pCyStikYjKIWI5a0"
+            },
+            { "kty": "RSA", "n": URL_SAFE_NO_PAD.encode([1u8; 256]), "e": "AQAB" }
+        ]))
+        .unwrap();
+
+        let keys = [others.clone(), vec![for_encryption, jwk]].concat();
+        assert!(decode_with_jwks::<Value>(&jwt, &JwkSet { keys }).is_ok());
+
+        let error = decode_with_jwks::<Value>(&jwt, &JwkSet { keys: others })
+            .unwrap_err()
+            .to_string();
+        assert!(error.contains("No key"), "{error}");
+    }
+
+    fn jwk_x(jwk: &Jwk) -> String {
+        serde_json::to_value(jwk).unwrap()["x"].as_str().unwrap().to_string()
+    }
+
+    #[tokio::test]
+    async fn decode_with_jwks_refuses_a_key_for_encryption_only() {
+        let (jwt, mut jwk) = signed_for_jwks(Header::new(Algorithm::EdDSA), &json!({})).await;
+        jwk.common.public_key_use = Some(PublicKeyUse::Encryption);
+
+        assert!(decode_with_jwks::<Value>(&jwt, &JwkSet { keys: vec![jwk] }).is_err());
+    }
+
+    #[test]
+    fn decode_with_jwks_refuses_a_shared_secret() {
+        let jwt = jsonwebtoken::encode(
+            &with_kid(Header::new(Algorithm::HS256), "secret"),
+            &json!({}),
+            &jsonwebtoken::EncodingKey::from_secret(b"secret"),
+        )
+        .unwrap();
+        let jwks: JwkSet = serde_json::from_value(json!({
+            "keys": [{ "kty": "oct", "kid": "secret", "k": URL_SAFE_NO_PAD.encode(b"secret") }]
+        }))
+        .unwrap();
+
+        let error = decode_with_jwks::<Value>(&jwt, &jwks).unwrap_err().to_string();
+        assert!(error.contains("shared secret"), "{error}");
+    }
+
+    #[tokio::test]
+    async fn decode_with_jwks_refuses_a_critical_extension() {
+        let header = Header {
+            crit: Some(vec!["unsupported-extension".to_string()]),
+            ..Header::new(Algorithm::EdDSA)
+        };
+        let (jwt, jwk) = signed_for_jwks(header, &json!({})).await;
+
+        let error = decode_with_jwks::<Value>(&jwt, &JwkSet { keys: vec![jwk] })
+            .unwrap_err()
+            .to_string();
+        assert!(error.contains("`crit`"), "{error}");
     }
 
     #[tokio::test]
