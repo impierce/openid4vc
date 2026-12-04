@@ -7,6 +7,16 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+## [0.10.1](https://github.com/impierce/openid4vc/compare/oid4vc-manager-v0.10.0...oid4vc-manager-v0.10.1) - 2026-12-04
+
+### Added
+
+- *(siopv2)* verify Request Object with keys given by caller ([#254](https://github.com/impierce/openid4vc/pull/254))
+
+### Other
+
+- *(deps)* bump rstest from 0.28.0 to 0.29.0 ([#250](https://github.com/impierce/openid4vc/pull/250))
+
 ## [0.10.0](https://github.com/impierce/openid4vc/compare/oid4vc-manager-v0.9.0...oid4vc-manager-v0.10.0) - 2026-11-26
 
 ### Dependencies

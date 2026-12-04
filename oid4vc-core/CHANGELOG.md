@@ -7,6 +7,12 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+## [0.9.1](https://github.com/impierce/openid4vc/compare/oid4vc-core-v0.9.0...oid4vc-core-v0.9.1) - 2026-12-04
+
+### Added
+
+- *(siopv2)* verify Request Object with keys given by caller ([#254](https://github.com/impierce/openid4vc/pull/254))
+
 ## [0.9.0](https://github.com/impierce/openid4vc/compare/oid4vc-core-v0.8.1...oid4vc-core-v0.9.0) - 2026-11-26
 
 ### Added
