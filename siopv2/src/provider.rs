@@ -376,7 +376,7 @@ mod tests {
         jsonwebtoken::encode(
             &header,
             &serde_json::json!({}),
-            &jsonwebtoken::EncodingKey::from_secret(b"test"),
+            &jsonwebtoken::EncodingKey::from_secret(b"test").unwrap(),
         )
         .unwrap()
     }
