@@ -218,8 +218,31 @@ fn ensure_request_object_typ(request_object: &str) -> Result<()> {
 /// 5.9.3](https://openid.net/specs/openid-4-verifiable-presentations-1_0.html#section-5.9.3)); the DID may come with
 /// the `decentralized_identifier` prefix or, as in SIOPv2, without one.
 ///
-/// A Client Identifier that is not a DID passes: this library cannot authenticate it.
+/// A Client Identifier with a prefix authenticated by other means than a DID is refused, also when a DID follows the
+/// prefix: `x509_san_dns` and `x509_hash` (a key of the `x5c` certificate), `verifier_attestation` (the key of the
+/// attestation's `cnf`), `openid_federation` (a key of the Trust Chain), and `redirect_uri` (requests "cannot be
+/// signed"). A Request Object verified with the key a `kid` names does not authenticate them, and a wallet taking the
+/// DID after such a prefix as the client's would show the request as that DID's.
+///
+/// Any other Client Identifier that is not a DID passes: this library cannot authenticate it.
 fn ensure_signed_by_client(request_object: &str, client_id: &str) -> Result<()> {
+    const OTHERWISE_AUTHENTICATED: [&str; 5] = [
+        "x509_san_dns:",
+        "x509_hash:",
+        "verifier_attestation:",
+        "openid_federation:",
+        "redirect_uri:",
+    ];
+    if let Some(prefix) = OTHERWISE_AUTHENTICATED
+        .iter()
+        .find(|prefix| client_id.starts_with(**prefix))
+    {
+        anyhow::bail!(
+            "A Client Identifier with the `{}` prefix is not authenticated by the key the `kid` names; the Request \
+             Object is not processed.",
+            prefix.trim_end_matches(':')
+        );
+    }
     let client_did = client_id.strip_prefix("decentralized_identifier:").unwrap_or(client_id);
     if !client_did.starts_with("did:") {
         return Ok(());
@@ -320,6 +343,23 @@ mod tests {
                 .unwrap_err()
                 .to_string();
             assert!(error.contains("not processed"), "{client_id} {kid:?}: {error}");
+        }
+
+        // A prefix authenticated by other means than a DID, with or without a DID after it.
+        for client_id in [
+            "x509_san_dns:did:example:verifier",
+            "x509_hash:did:example:verifier",
+            "verifier_attestation:did:example:verifier",
+            "openid_federation:did:example:verifier",
+            "redirect_uri:did:example:verifier",
+            "x509_san_dns:client.example.org",
+            "openid_federation:https://client.example.org",
+            "redirect_uri:https://client.example.org/cb",
+        ] {
+            let error = ensure_signed_by_client(&signed_by(Some("did:example:verifier#key-1")), client_id)
+                .unwrap_err()
+                .to_string();
+            assert!(error.contains("not processed"), "{client_id}: {error}");
         }
 
         // Not a DID: nothing here to compare the `kid` with.
