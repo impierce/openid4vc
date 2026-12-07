@@ -515,7 +515,6 @@ mod tests {
             vp_token::Presentations,
         },
     };
-    use chrono::{DateTime, Utc};
     use identity_kit::{
         did::{Did, DidUrl},
         jose::{JwsAlgorithm, JwsHeader, KeyType},
@@ -525,7 +524,7 @@ mod tests {
         sd_jwt_vc::{Confirmation, KeyBinding, SdJwtCredentialV2Builder, SdJwtVcBuilder},
         status_list::Status,
         vc::{
-            Credential, CredentialV2, EnvelopedVc, JwtClaims, Presentation, PresentationV2, Subject,
+            Credential, CredentialV2, EnvelopedVc, JwtClaims, Presentation, PresentationV2, Subject, Timestamp,
             validation::{CredentialStatus, StatusError},
         },
     };
@@ -591,7 +590,7 @@ mod tests {
     async fn dc_sd_jwt_presentation() -> String {
         let (issuer, issuer_kid) = did_key_signer().await;
         let (holder, holder_kid) = did_key_signer().await;
-        let now = Utc::now();
+        let now = Timestamp::now();
         let status: Status = serde_json::from_value(serde_json::json!({
             "status_list": { "uri": "http://localhost:3033/ietf-oauth-token-status-list/0", "idx": 3977 }
         }))
@@ -623,7 +622,7 @@ mod tests {
     async fn jwt_vc_json_presentation(subject: Option<Did>) -> String {
         let (issuer, issuer_kid) = did_key_signer().await;
         let (holder, holder_kid) = did_key_signer().await;
-        let now = Utc::now();
+        let now = Timestamp::now();
         let subject = subject.unwrap_or_else(|| holder_kid.did().clone());
 
         let credential = Credential::new(
@@ -661,7 +660,7 @@ mod tests {
         .with_type("PersonalInformation");
         let credential = SdJwtCredentialV2Builder::new(credential)
             .with_kid(issuer_kid.as_str())
-            .with_issued_at(Utc::now())
+            .with_issued_at(Timestamp::now())
             .conceal(["credentialSubject", "first_name"])
             .sign(&issuer)
             .await
@@ -680,7 +679,7 @@ mod tests {
         holder: &KeySigner<InMemoryKeyStore>,
         holder_kid: &DidUrl,
     ) -> String {
-        let now = Utc::now().timestamp();
+        let now = Timestamp::now().unix_seconds();
         let presentation = VerifiablePresentationJwt::builder()
             .iss(holder_kid.did().to_string())
             .sub(holder_kid.did().to_string())
@@ -1190,7 +1189,7 @@ mod tests {
     }
 
     fn at(now: i64, leeway: Duration) -> TimeOptions {
-        TimeOptions::at(DateTime::from_timestamp(now, 0).unwrap()).with_leeway(leeway)
+        TimeOptions::at(Timestamp::from_unix_seconds(now).unwrap()).with_leeway(leeway)
     }
 
     /// Validates the presentation JWT of `VALID_JWT_VC_JSON_CREDENTIAL` as if the verifier's clock read `now`.
