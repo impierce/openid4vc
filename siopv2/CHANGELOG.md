@@ -7,6 +7,20 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+## [0.10.0](https://github.com/impierce/openid4vc/compare/siopv2-v0.9.0...siopv2-v0.10.0) - 2026-12-07
+
+### Added
+
+- *(siopv2)* verify Request Object with keys given by caller ([#254](https://github.com/impierce/openid4vc/pull/254))
+
+### Fixed
+
+- *(siopv2)* [**breaking**] refuse client ID prefixes not authenticated by DID key ([#256](https://github.com/impierce/openid4vc/pull/256))
+
+### Other
+
+- *(deps)* [**breaking**] bump `identity-kit` to 0.7, `jsonwebtoken` to 12 ([#248](https://github.com/impierce/openid4vc/pull/248))
+
 ## [0.9.0](https://github.com/impierce/openid4vc/compare/siopv2-v0.8.1...siopv2-v0.9.0) - 2026-11-26
 
 ### Dependencies

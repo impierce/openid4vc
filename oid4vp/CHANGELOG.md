@@ -7,6 +7,12 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+## [0.12.0](https://github.com/impierce/openid4vc/compare/oid4vp-v0.11.0...oid4vp-v0.12.0) - 2026-12-07
+
+### Other
+
+- *(deps)* [**breaking**] bump `identity-kit` to 0.7, `jsonwebtoken` to 12 ([#248](https://github.com/impierce/openid4vc/pull/248))
+
 ## [0.11.0](https://github.com/impierce/openid4vc/compare/oid4vp-v0.10.0...oid4vp-v0.11.0) - 2026-11-26
 
 ### Fixed

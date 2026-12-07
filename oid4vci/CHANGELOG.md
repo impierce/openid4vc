@@ -7,6 +7,16 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+## [0.11.0](https://github.com/impierce/openid4vc/compare/oid4vci-v0.10.0...oid4vci-v0.11.0) - 2026-12-07
+
+### Fixed
+
+- *(oid4vci)* send `credential_identifier` returned in Token Response ([#252](https://github.com/impierce/openid4vc/pull/252))
+
+### Other
+
+- *(deps)* [**breaking**] bump `identity-kit` to 0.7, `jsonwebtoken` to 12 ([#248](https://github.com/impierce/openid4vc/pull/248))
+
 ## [0.10.0](https://github.com/impierce/openid4vc/compare/oid4vci-v0.9.0...oid4vci-v0.10.0) - 2026-11-26
 
 ### Added
