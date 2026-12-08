@@ -66,6 +66,9 @@ impl Provider {
     /// be one of that DID. A request with its parameters in the open is not signed at all, and a Client Identifier
     /// that is not a DID is not authenticated here: whether to accept either is the caller's decision.
     ///
+    /// A Request Object is refused when its `exp` is past or its `nbf` is to come (both optional), as in
+    /// [`Self::validate_request_with_keys`].
+    ///
     /// A Client Identifier with the `openid_federation:` prefix is refused: its Request Object has to be signed with
     /// the keys of its Trust Chain, see [`Self::validate_request_with_keys`].
     #[tracing::instrument(level = "debug", err, skip(self, authorization_request))]
@@ -80,7 +83,9 @@ impl Provider {
         self.validate_request_object(authorization_request, async |client_id, request_object| {
             ensure_not_federation(&client_id)?;
             ensure_signed_by_client(&request_object, &client_id)?;
-            validator.decode(request_object).await
+            let authorization_request: AuthorizationRequest<Object> = validator.decode(request_object).await?;
+            ensure_valid_now(&authorization_request.body.rfc7519_claims)?;
+            Ok(authorization_request)
         })
         .await
     }
@@ -584,10 +589,13 @@ mod tests {
 
     const FEDERATION_CLIENT_ID: &str = "openid_federation:https://verifier.example";
 
+    /// The DID of the test subject, whose key signs the Request Objects of [`signed_request_object`].
+    const DID_CLIENT_ID: &str = "did:test:123";
+
     /// A Request Object the test subject signs, with this `typ` and these claims on top of a SIOPv2 request of
     /// `client_id`, and the JWK Set with the subject's key under its `kid`.
     async fn signed_request_object(client_id: &str, typ: &str, claims: serde_json::Value) -> (String, JwkSet) {
-        let subject = Arc::new(TestSubject::new("did:test:123".to_string(), "key_id".to_string()).unwrap());
+        let subject = Arc::new(TestSubject::new(DID_CLIENT_ID.to_string(), format!("{DID_CLIENT_ID}#key_id")).unwrap());
         let header = jsonwebtoken::Header {
             typ: Some(typ.to_string()),
             ..jsonwebtoken::Header::new(Algorithm::EdDSA)
@@ -822,6 +830,33 @@ mod tests {
         for request in [by_value(FEDERATION_CLIENT_ID, &request_object), unsigned.to_string()] {
             let error = provider().validate_request(request).await.unwrap_err().to_string();
             assert!(error.contains("Trust Chain"), "{error}");
+        }
+    }
+
+    #[tokio::test]
+    async fn a_request_object_of_a_did_client_is_refused_when_expired_or_not_valid_yet() {
+        let now = chrono::Utc::now().timestamp();
+        for (claims, expected) in [
+            (serde_json::json!({ "exp": now - 60 }), Some("expired")),
+            (
+                serde_json::json!({ "nbf": now + 3600, "exp": now + 7200 }),
+                Some("`nbf`"),
+            ),
+            // An `nbf` within the leeway is accepted, for a wallet clock running behind.
+            (serde_json::json!({ "nbf": now + 30, "exp": now + 60 }), None),
+            (serde_json::json!({}), None),
+        ] {
+            let (request_object, _) = signed_request_object(DID_CLIENT_ID, "oauth-authz-req+jwt", claims.clone()).await;
+            let result = provider()
+                .validate_request(by_value(DID_CLIENT_ID, &request_object))
+                .await;
+            match expected {
+                Some(expected) => {
+                    let error = result.unwrap_err().to_string();
+                    assert!(error.contains(expected), "{claims}: {error}");
+                }
+                None => assert_eq!(result.unwrap().body.client_id, DID_CLIENT_ID, "{claims}"),
+            }
         }
     }
 
