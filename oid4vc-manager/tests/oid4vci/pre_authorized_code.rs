@@ -1,5 +1,5 @@
 use crate::common::{get_jwt_claims, local_http_client, memory_storage::MemoryStorage};
-use jsonwebtoken::Algorithm;
+use identity_kit::jose::JwsAlgorithm;
 use oid4vc_manager::{
     managers::credential_issuer::CredentialIssuerManager, methods::key_method::KeySubject,
     servers::credential_issuer::Server,
@@ -35,10 +35,10 @@ async fn test_pre_authorized_code_flow(#[case] batch: bool, #[case] by_reference
 
     // TODO: Update this test so that it communicates the `subject_did` out-of-band with the credential issuer (instead of through the`proof` in the Credential Request).
     // See: https://openid.net/specs/openid-4-verifiable-credential-issuance-1_0-15.html#section-8.2.1.1-2.2.2.1
-    // let subject_did = subject.identifier("did:key", Algorithm::EdDSA).await.unwrap();
+    // let subject_did = subject.identifier("did:key", JwsAlgorithm::EdDSA).await.unwrap();
 
     // Create a new wallet.
-    let wallet: Wallet = Wallet::new(Arc::new(subject), vec!["did:key"], vec![Algorithm::EdDSA])
+    let wallet: Wallet = Wallet::new(Arc::new(subject), vec!["did:key"], vec![JwsAlgorithm::EdDSA])
         .unwrap()
         .with_http_client(local_http_client());
 
@@ -315,7 +315,7 @@ async fn test_pre_authorized_code_flow_with_a_credential_issuer_binding_to_jwk()
     let wallet: Wallet = Wallet::new(
         Arc::new(KeySubject::new().await.unwrap()),
         vec!["did:key"],
-        vec![Algorithm::EdDSA],
+        vec![JwsAlgorithm::EdDSA],
     )
     .unwrap()
     .with_http_client(local_http_client());

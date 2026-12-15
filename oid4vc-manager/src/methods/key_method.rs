@@ -2,11 +2,10 @@ use anyhow::{Result, anyhow};
 use async_trait::async_trait;
 use identity_kit::{
     did::{Did, DidUrl},
-    jose::{JwsAlgorithm, KeyType, Signer as _},
+    jose::{Jwk, JwsAlgorithm, KeyType, Signer as _},
     keys::{InMemoryKeyStore, KeyId, KeySigner, KeySpec, KeyStore},
     methods::{DidKey, key::KeyFormat},
 };
-use jsonwebtoken::Algorithm;
 use oid4vc_core::{Sign, Subject, Verify, authentication::sign::ExternalSign};
 use std::sync::Arc;
 
@@ -61,11 +60,11 @@ impl KeySubject {
 
 #[async_trait]
 impl Sign for KeySubject {
-    async fn key_id(&self, _subject_syntax_type: &str, _algorithm: Algorithm) -> Option<String> {
+    async fn key_id(&self, _subject_syntax_type: &str, _algorithm: JwsAlgorithm) -> Option<String> {
         Some(self.key_id.to_string())
     }
 
-    async fn sign(&self, message: &str, _subject_syntax_type: &str, _algorithm: Algorithm) -> Result<Vec<u8>> {
+    async fn sign(&self, message: &str, _subject_syntax_type: &str, _algorithm: JwsAlgorithm) -> Result<Vec<u8>> {
         match self.external_signer() {
             Some(external_signer) => external_signer.sign(message),
             None => Ok(self.signer.sign(message.as_bytes()).await?),
@@ -79,14 +78,14 @@ impl Sign for KeySubject {
 
 #[async_trait]
 impl Verify for KeySubject {
-    async fn public_key(&self, kid: &str) -> Result<Vec<u8>> {
+    async fn public_key(&self, kid: &str) -> Result<Jwk> {
         resolve_public_key(kid)
     }
 }
 
 #[async_trait]
 impl Subject for KeySubject {
-    async fn identifier(&self, _subject_syntax_type: &str, _algorithm: Algorithm) -> Result<String> {
+    async fn identifier(&self, _subject_syntax_type: &str, _algorithm: JwsAlgorithm) -> Result<String> {
         Ok(self.did.to_string())
     }
 }
@@ -104,14 +103,14 @@ impl KeyValidator {
 
 #[async_trait]
 impl Verify for KeyValidator {
-    async fn public_key(&self, kid: &str) -> Result<Vec<u8>> {
+    async fn public_key(&self, kid: &str) -> Result<Jwk> {
         resolve_public_key(kid)
     }
 }
 
-/// Resolves the public key that the key identifier, a DID URL into a `did:key` document, names: an Ed25519 key as
-/// its 32 bytes, a P-256 key as its SEC1 point, the forms `jwt::decode` verifies `EdDSA` and `ES256` with.
-fn resolve_public_key(kid: &str) -> Result<Vec<u8>> {
+/// Resolves the public key that the key identifier, a DID URL into a `did:key` document, names: an Ed25519 or a
+/// P-256 key, which `jwt::decode` verifies `EdDSA` and `ES256` with.
+fn resolve_public_key(kid: &str) -> Result<Jwk> {
     let kid = DidUrl::parse(kid)?;
     let document = DidKey::new().with_format(KeyFormat::JsonWebKey).document(kid.did())?;
     let jwk = document
@@ -121,8 +120,7 @@ fn resolve_public_key(kid: &str) -> Result<Vec<u8>> {
         .and_then(|method| method.public_key_jwk())
         .ok_or(anyhow!("No public key found for `{kid}`"))?;
     match (jwk.kty(), jwk.crv()) {
-        ("OKP", Some("Ed25519")) => Ok(jwk.ed25519_public_bytes()?.to_vec()),
-        ("EC", Some("P-256")) => Ok(jwk.p256_public_bytes()?.to_vec()),
+        ("OKP", Some("Ed25519")) | ("EC", Some("P-256")) => Ok(jwk.clone()),
         (kty, crv) => Err(anyhow!("Unsupported key type `{kty}` ({crv:?}) for `{kid}`")),
     }
 }
@@ -132,7 +130,6 @@ mod tests {
     use super::*;
     use crate::{ProviderManager, RelyingPartyManager};
     use identity_kit::jose::{JwsHeader, encode_compact};
-    use jsonwebtoken::Algorithm;
     use oid4vc_core::{
         Validator,
         authorization_request::{AuthorizationRequest, Object},
@@ -215,7 +212,7 @@ mod tests {
 
         // Create a new provider manager.
         let provider_manager =
-            ProviderManager::new(Arc::new(subject), vec!["did:key"], vec![Algorithm::EdDSA]).unwrap();
+            ProviderManager::new(Arc::new(subject), vec!["did:key"], vec![JwsAlgorithm::EdDSA]).unwrap();
 
         // Get a new SIOP authorization_request with response mode `direct_post` for cross-device communication.
         let request_url = "\
@@ -250,7 +247,7 @@ mod tests {
         let relying_party_manager = RelyingPartyManager::new(
             Arc::new(KeySubject::new().await.unwrap()),
             "did:key",
-            vec![Algorithm::EdDSA],
+            vec![JwsAlgorithm::EdDSA],
         )
         .unwrap();
 

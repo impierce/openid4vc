@@ -1,5 +1,5 @@
 use anyhow::Result;
-use jsonwebtoken::Algorithm;
+use identity_kit::jose::JwsAlgorithm;
 use oid4vc_core::{
     Subject, SubjectSyntaxType,
     authorization_request::{AuthorizationRequest, Object},
@@ -13,14 +13,14 @@ use std::sync::Arc;
 pub struct RelyingPartyManager {
     pub relying_party: RelyingParty,
     // TODO: this should be replaced with `client_metadata`
-    pub supported_signing_algorithms: Vec<Algorithm>,
+    pub supported_signing_algorithms: Vec<JwsAlgorithm>,
 }
 
 impl RelyingPartyManager {
     pub fn new(
         subject: Arc<dyn Subject>,
         default_subject_syntax_type: impl TryInto<SubjectSyntaxType>,
-        supported_signing_algorithms: Vec<Algorithm>,
+        supported_signing_algorithms: Vec<JwsAlgorithm>,
     ) -> Result<Self> {
         Ok(Self {
             relying_party: RelyingParty::new(subject, default_subject_syntax_type)?,

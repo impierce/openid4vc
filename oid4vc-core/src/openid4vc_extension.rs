@@ -1,5 +1,5 @@
 use crate::{Subject, SubjectSyntaxType, Validator, authorization_response::AuthorizationResponse};
-use jsonwebtoken::Algorithm;
+use identity_kit::jose::JwsAlgorithm;
 use serde::{Deserialize, Serialize, de::DeserializeOwned};
 use std::{future::Future, sync::Arc};
 
@@ -30,7 +30,7 @@ pub trait Extension: Serialize + PartialEq + Sized + std::fmt::Debug + Clone + S
         _extension_parameters: &<Self::RequestHandle as RequestHandle>::Parameters,
         _user_input: &<Self::ResponseHandle as ResponseHandle>::Input,
         _subject_syntax_type: impl TryInto<SubjectSyntaxType>,
-        _signing_algorithm: impl TryInto<Algorithm>,
+        _signing_algorithm: impl TryInto<JwsAlgorithm>,
     ) -> impl Future<Output = anyhow::Result<Vec<String>>> {
         // Will be overwritten by the extension.
         async { Err(anyhow::anyhow!("Not implemented.")) }
@@ -41,7 +41,7 @@ pub trait Extension: Serialize + PartialEq + Sized + std::fmt::Debug + Clone + S
     fn get_relying_party_supported_algorithms(
         _client: &reqwest_middleware::ClientWithMiddleware,
         _authorization_request: &<Self::RequestHandle as RequestHandle>::Parameters,
-    ) -> impl Future<Output = anyhow::Result<Vec<Algorithm>>> {
+    ) -> impl Future<Output = anyhow::Result<Vec<JwsAlgorithm>>> {
         // Will be overwritten by the extension.
         async { Err(anyhow::anyhow!("Not implemented.")) }
     }

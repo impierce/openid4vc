@@ -1,5 +1,5 @@
 use crate::credential_issuer::credential_configurations_supported::AlgIdentifier;
-use jsonwebtoken::{Algorithm, Header};
+use identity_kit::jose::{JwsAlgorithm, JwsHeader};
 use oid4vc_core::{RFC7519Claims, Subject, builder_fn, jwt};
 use serde::{Deserialize, Serialize};
 use std::sync::Arc;
@@ -55,7 +55,7 @@ pub enum ProofKeyReference {
 #[derive(Default)]
 pub struct ProofBuilder {
     proof_type: Option<ProofType>,
-    algorithm: Option<Algorithm>,
+    algorithm: Option<JwsAlgorithm>,
     rfc7519_claims: RFC7519Claims,
     nonce: Option<String>,
     signer: Option<Arc<dyn Subject>>,
@@ -91,11 +91,8 @@ impl ProofBuilder {
         match self.proof_type {
             Some(ProofType::Jwt) => {
                 let signer = self.signer.ok_or(anyhow::anyhow!("No subject found"))?;
-                let header = Header {
-                    alg: self.algorithm.ok_or(anyhow::anyhow!("algorithm is required"))?,
-                    typ: Some("openid4vci-proof+jwt".to_string()),
-                    ..Default::default()
-                };
+                let header = JwsHeader::new(self.algorithm.ok_or(anyhow::anyhow!("algorithm is required"))?)
+                    .with_typ("openid4vci-proof+jwt");
                 let claims = ProofOfPossession {
                     rfc7519_claims: self.rfc7519_claims,
                     nonce: self.nonce,
@@ -118,7 +115,7 @@ impl ProofBuilder {
     }
 
     builder_fn!(proof_type, ProofType);
-    builder_fn!(algorithm, Algorithm);
+    builder_fn!(algorithm, JwsAlgorithm);
     builder_fn!(rfc7519_claims, iss, String);
     builder_fn!(rfc7519_claims, aud, String);
     builder_fn!(rfc7519_claims, iat, i64);
@@ -142,7 +139,7 @@ mod tests {
         let subject = TestSubject::new("did:test:123".to_string(), "did:test:123#key-1".to_string()).unwrap();
         let Proof::Jwt { jwt } = Proof::builder()
             .proof_type(ProofType::Jwt)
-            .algorithm(Algorithm::EdDSA)
+            .algorithm(JwsAlgorithm::EdDSA)
             .signer(Arc::new(subject))
             .subject_syntax_type("did:test")
             .key_reference(key_reference)
@@ -152,7 +149,7 @@ mod tests {
             .build()
             .await
             .unwrap();
-        let header = serde_json::to_value(jsonwebtoken::decode_header(&jwt).unwrap()).unwrap();
+        let header = serde_json::to_value(jwt::decode_header(&jwt).unwrap()).unwrap();
         (header, get_unverified_jwt_claims(&json!(jwt)).unwrap())
     }
 

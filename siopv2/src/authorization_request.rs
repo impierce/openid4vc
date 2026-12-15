@@ -1,7 +1,7 @@
 use crate::{ClaimRequests, StandardClaimsRequests, siopv2::SIOPv2};
 use anyhow::{Result, anyhow};
+use identity_kit::jose::JwsAlgorithm;
 use is_empty::IsEmpty;
-use jsonwebtoken::Algorithm;
 use monostate::MustBe;
 use oid4vc_core::authorization_request::{Object, RedirectOrResponseUri};
 use oid4vc_core::builder_fn;
@@ -33,7 +33,7 @@ pub struct ClientMetadataParameters {
     /// Represents the URI scheme identifiers of supported Subject Syntax Types.
     /// As described here: <https://openid.net/specs/openid-connect-self-issued-v2-1_0.html#section-7.5-2.1.1>
     pub subject_syntax_types_supported: Vec<SubjectSyntaxType>,
-    pub id_token_signed_response_alg: Option<Algorithm>,
+    pub id_token_signed_response_alg: Option<JwsAlgorithm>,
 }
 
 impl AuthorizationRequestParameters {
@@ -148,6 +148,31 @@ mod tests {
     use super::*;
     use crate::{ClaimRequests, StandardClaimsRequests, claims::IndividualClaimRequest};
     use std::str::FromStr;
+
+    #[test]
+    fn id_token_signed_response_alg_reads_and_writes_ml_dsa() {
+        // The `alg` values of RFC 9964, Section 3.
+        for (name, algorithm) in [
+            ("ML-DSA-44", JwsAlgorithm::MlDsa44),
+            ("ML-DSA-65", JwsAlgorithm::MlDsa65),
+            ("ML-DSA-87", JwsAlgorithm::MlDsa87),
+        ] {
+            let json = serde_json::json!({
+                "subject_syntax_types_supported": ["did:test"],
+                "id_token_signed_response_alg": name
+            });
+            let client_metadata: ClientMetadataParameters = serde_json::from_value(json.clone()).unwrap();
+            assert_eq!(client_metadata.id_token_signed_response_alg, Some(algorithm));
+            assert_eq!(serde_json::to_value(&client_metadata).unwrap(), json);
+        }
+
+        // A shared-secret algorithm is none a relying party can ask for.
+        let with_hs256 = serde_json::json!({
+            "subject_syntax_types_supported": ["did:test"],
+            "id_token_signed_response_alg": "HS256"
+        });
+        assert!(serde_json::from_value::<ClientMetadataParameters>(with_hs256).is_err());
+    }
 
     #[test]
     fn test_authorization_request_serde() {

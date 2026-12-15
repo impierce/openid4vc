@@ -1,6 +1,6 @@
 use crate::siopv2::SIOPv2;
 use anyhow::Result;
-use jsonwebtoken::{Algorithm, Header};
+use identity_kit::jose::{JwsAlgorithm, JwsHeader};
 use oid4vc_core::{
     SubjectSyntaxType, Validator,
     authentication::subject::SigningSubject,
@@ -35,18 +35,17 @@ impl RelyingParty {
     pub async fn encode<E: Extension>(
         &self,
         authorization_request: &AuthorizationRequest<Object<E>>,
-        signing_algorithm: impl TryInto<Algorithm>,
+        signing_algorithm: impl TryInto<JwsAlgorithm>,
     ) -> Result<String> {
-        let alg: Algorithm = signing_algorithm
+        let alg: JwsAlgorithm = signing_algorithm
             .try_into()
             .map_err(|_| anyhow::anyhow!("Invalid signing algorithm."))?;
         tracing::debug!(
-            algorithm = ?alg,
+            algorithm = %alg,
             default_syntax = %self.default_subject_syntax_type,
             "Encoding signed authorization request JWT for Relying Party"
         );
-        let mut header = Header::new(alg);
-        header.typ = Some("oauth-authz-req+jwt".to_string());
+        let header = JwsHeader::new(alg).with_typ("oauth-authz-req+jwt");
         jwt::encode(
             self.subject.clone(),
             header,

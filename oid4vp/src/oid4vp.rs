@@ -2,7 +2,7 @@ use crate::authorization_request::{AuthorizationRequestBuilder, AuthorizationReq
 use crate::token::vp_token::VpToken;
 use crate::token::vp_token_validator::DecodedVpToken;
 use anyhow::anyhow;
-use jsonwebtoken::Algorithm;
+use identity_kit::jose::JwsAlgorithm;
 use oid4vc_core::Subject;
 use oid4vc_core::SubjectSyntaxType;
 use oid4vc_core::client_metadata::ClientMetadataResource;
@@ -49,7 +49,7 @@ impl Extension for OID4VP {
         _extension_parameters: &<Self::RequestHandle as RequestHandle>::Parameters,
         _user_input: &<Self::ResponseHandle as ResponseHandle>::Input,
         _subject_syntax_type: impl TryInto<SubjectSyntaxType>,
-        _signing_algorithm: impl TryInto<Algorithm>,
+        _signing_algorithm: impl TryInto<JwsAlgorithm>,
     ) -> anyhow::Result<Vec<String>> {
         Ok(vec![])
     }
@@ -58,7 +58,7 @@ impl Extension for OID4VP {
     async fn get_relying_party_supported_algorithms(
         client: &reqwest_middleware::ClientWithMiddleware,
         authorization_request: &<Self::RequestHandle as RequestHandle>::Parameters,
-    ) -> anyhow::Result<Vec<Algorithm>> {
+    ) -> anyhow::Result<Vec<JwsAlgorithm>> {
         let client_metadata = match &authorization_request.client_metadata {
             // Fetch the client metadata from the given URI.
             ClientMetadataResource::ClientMetadataUri(client_metadata_uri) => {
@@ -222,7 +222,7 @@ mod tests {
             OID4VP::get_relying_party_supported_algorithms(&local_client(), &parameters)
                 .await
                 .unwrap(),
-            vec![Algorithm::ES256, Algorithm::ES384]
+            vec![JwsAlgorithm::ES256, JwsAlgorithm::ES384]
         );
         assert_eq!(
             OID4VP::get_relying_party_supported_syntax_types(&local_client(), &parameters)

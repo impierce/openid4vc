@@ -6,7 +6,7 @@ use std::sync::Arc;
 use anyhow::Result;
 use async_trait::async_trait;
 use ed25519_dalek::{Signature, Signer, SigningKey};
-use jsonwebtoken::Algorithm;
+use identity_kit::jose::{Jwk, JwsAlgorithm};
 use oid4vc_core::{Sign, Subject, Verify, authentication::sign::ExternalSign};
 use siopv2::{StandardClaimsRequests, StandardClaimsValues};
 use std::sync::LazyLock;
@@ -48,11 +48,11 @@ impl TestSubject {
 
 #[async_trait]
 impl Sign for TestSubject {
-    async fn key_id(&self, _subject_syntax_type: &str, _algorithm: Algorithm) -> Option<String> {
+    async fn key_id(&self, _subject_syntax_type: &str, _algorithm: JwsAlgorithm) -> Option<String> {
         Some(self.key_id.clone())
     }
 
-    async fn sign(&self, message: &str, _subject_syntax_type: &str, _algorithm: Algorithm) -> Result<Vec<u8>> {
+    async fn sign(&self, message: &str, _subject_syntax_type: &str, _algorithm: JwsAlgorithm) -> Result<Vec<u8>> {
         let signature: Signature = TEST_KEYPAIR.sign(message.as_bytes());
         Ok(signature.to_bytes().to_vec())
     }
@@ -64,14 +64,14 @@ impl Sign for TestSubject {
 
 #[async_trait]
 impl Verify for TestSubject {
-    async fn public_key(&self, _kid: &str) -> Result<Vec<u8>> {
-        Ok(TEST_KEYPAIR.verifying_key().to_bytes().to_vec())
+    async fn public_key(&self, _kid: &str) -> Result<Jwk> {
+        Ok(Jwk::from_ed25519_public(TEST_KEYPAIR.verifying_key().as_bytes())?)
     }
 }
 
 #[async_trait]
 impl Subject for TestSubject {
-    async fn identifier(&self, _subject_syntax_type: &str, _algorithm: Algorithm) -> Result<String> {
+    async fn identifier(&self, _subject_syntax_type: &str, _algorithm: JwsAlgorithm) -> Result<String> {
         Ok(self.did.to_string())
     }
 }
@@ -87,8 +87,8 @@ impl MockVerifier {
 
 #[async_trait]
 impl Verify for MockVerifier {
-    async fn public_key(&self, _kid: &str) -> Result<Vec<u8>> {
-        Ok(TEST_KEYPAIR.verifying_key().to_bytes().to_vec())
+    async fn public_key(&self, _kid: &str) -> Result<Jwk> {
+        Ok(Jwk::from_ed25519_public(TEST_KEYPAIR.verifying_key().as_bytes())?)
     }
 }
 
@@ -145,7 +145,5 @@ impl Storage for MemoryStorage {
 
 // Get the claims from a JWT without performing validation.
 pub fn get_jwt_claims(jwt: &serde_json::Value) -> serde_json::Value {
-    jsonwebtoken::dangerous::insecure_decode(jwt.as_str().unwrap())
-        .unwrap()
-        .claims
+    oid4vc_core::utils::jwt::get_unverified_jwt_claims(jwt).unwrap()
 }

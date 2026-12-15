@@ -4,7 +4,7 @@ use crate::authorization_request::{
 use crate::claims::StandardClaimsValues;
 use crate::token::id_token::IdToken;
 use chrono::{Duration, Utc};
-use jsonwebtoken::{Algorithm, Header};
+use identity_kit::jose::{JwsAlgorithm, JwsHeader};
 use oid4vc_core::client_metadata::ClientMetadataResource;
 use oid4vc_core::openid4vc_extension::{OpenID4VC, RequestHandle, ResponseHandle};
 use oid4vc_core::{Subject, authorization_response::AuthorizationResponse, jwt, openid4vc_extension::Extension};
@@ -43,7 +43,7 @@ impl Extension for SIOPv2 {
         extension_parameters: &<Self::RequestHandle as RequestHandle>::Parameters,
         user_input: &<Self::ResponseHandle as ResponseHandle>::Input,
         subject_syntax_type: impl TryInto<SubjectSyntaxType>,
-        signing_algorithm: impl TryInto<Algorithm>,
+        signing_algorithm: impl TryInto<JwsAlgorithm>,
     ) -> anyhow::Result<Vec<String>> {
         let signing_algorithm = signing_algorithm
             .try_into()
@@ -71,7 +71,8 @@ impl Extension for SIOPv2 {
 
         let jwt = jwt::encode(
             subject.clone(),
-            Header::new(signing_algorithm),
+            // `typ` as every ID Token of this library has had it.
+            JwsHeader::new(signing_algorithm).with_typ("JWT"),
             id_token,
             &subject_syntax_type_string,
         )
@@ -84,7 +85,7 @@ impl Extension for SIOPv2 {
     async fn get_relying_party_supported_algorithms(
         client: &reqwest_middleware::ClientWithMiddleware,
         authorization_request: &<Self::RequestHandle as RequestHandle>::Parameters,
-    ) -> anyhow::Result<Vec<Algorithm>> {
+    ) -> anyhow::Result<Vec<JwsAlgorithm>> {
         let client_metadata = match &authorization_request.client_metadata {
             // Fetch the client metadata from the given URI.
             ClientMetadataResource::ClientMetadataUri(client_metadata_uri) => {
@@ -103,7 +104,7 @@ impl Extension for SIOPv2 {
                 match extension.id_token_signed_response_alg {
                     Some(alg) => Ok(vec![alg]),
                     // TODO: default to RS256
-                    None => Ok(vec![Algorithm::EdDSA]),
+                    None => Ok(vec![JwsAlgorithm::EdDSA]),
                 }
             }
         }
@@ -208,7 +209,7 @@ mod tests {
             SIOPv2::get_relying_party_supported_algorithms(&local_client(), &parameters)
                 .await
                 .unwrap(),
-            vec![Algorithm::ES256]
+            vec![JwsAlgorithm::ES256]
         );
         assert_eq!(
             SIOPv2::get_relying_party_supported_syntax_types(&local_client(), &parameters)

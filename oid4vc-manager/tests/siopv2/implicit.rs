@@ -1,6 +1,6 @@
 use crate::common::{MemoryStorage, Storage, TestSubject, local_http_client};
 use async_trait::async_trait;
-use jsonwebtoken::Algorithm;
+use identity_kit::jose::{Jwk, JwsAlgorithm};
 use oid4vc_core::{
     DidMethod, Sign, Subject, SubjectSyntaxType, Verify,
     authentication::sign::ExternalSign,
@@ -33,7 +33,7 @@ pub struct MultiDidMethodSubject {
 
 #[async_trait]
 impl Sign for MultiDidMethodSubject {
-    async fn key_id(&self, subject_syntax_type: &str, algorithm: Algorithm) -> Option<String> {
+    async fn key_id(&self, subject_syntax_type: &str, algorithm: JwsAlgorithm) -> Option<String> {
         match subject_syntax_type {
             "did:test" => self.test_subject.key_id(subject_syntax_type, algorithm).await,
             "did:key" => self.key_subject.key_id(subject_syntax_type, algorithm).await,
@@ -41,7 +41,7 @@ impl Sign for MultiDidMethodSubject {
         }
     }
 
-    async fn sign(&self, message: &str, subject_syntax_type: &str, algorithm: Algorithm) -> anyhow::Result<Vec<u8>> {
+    async fn sign(&self, message: &str, subject_syntax_type: &str, algorithm: JwsAlgorithm) -> anyhow::Result<Vec<u8>> {
         match subject_syntax_type {
             "did:test" => self.test_subject.sign(message, subject_syntax_type, algorithm).await,
             "did:key" => self.key_subject.sign(message, subject_syntax_type, algorithm).await,
@@ -56,7 +56,7 @@ impl Sign for MultiDidMethodSubject {
 
 #[async_trait]
 impl Verify for MultiDidMethodSubject {
-    async fn public_key(&self, kid: &str) -> anyhow::Result<Vec<u8>> {
+    async fn public_key(&self, kid: &str) -> anyhow::Result<Jwk> {
         match kid {
             _ if kid.contains("did:test") => self.test_subject.public_key(kid).await,
             _ if kid.contains("did:key") => self.key_subject.public_key(kid).await,
@@ -67,7 +67,7 @@ impl Verify for MultiDidMethodSubject {
 
 #[async_trait]
 impl Subject for MultiDidMethodSubject {
-    async fn identifier(&self, subject_syntax_type: &str, algorithm: Algorithm) -> anyhow::Result<String> {
+    async fn identifier(&self, subject_syntax_type: &str, algorithm: JwsAlgorithm) -> anyhow::Result<String> {
         match subject_syntax_type {
             "did:test" => self.test_subject.identifier(subject_syntax_type, algorithm).await,
             "did:key" => self.key_subject.identifier(subject_syntax_type, algorithm).await,
@@ -122,11 +122,11 @@ async fn test_implicit_flow(#[case] did_method: &str) {
         key_subject: KeySubject::new().await.unwrap(),
     };
 
-    let client_id = subject.identifier(did_method, Algorithm::EdDSA).await.unwrap();
+    let client_id = subject.identifier(did_method, JwsAlgorithm::EdDSA).await.unwrap();
 
     // Create a new relying party manager.
     let relying_party_manager =
-        RelyingPartyManager::new(Arc::new(subject), did_method, vec![Algorithm::EdDSA]).unwrap();
+        RelyingPartyManager::new(Arc::new(subject), did_method, vec![JwsAlgorithm::EdDSA]).unwrap();
 
     // Create a new RequestUrl with response mode `direct_post` for cross-device communication.
     let authorization_request: AuthorizationRequest<Object<SIOPv2>> = AuthorizationRequest::<Object<SIOPv2>>::builder()
@@ -139,7 +139,7 @@ async fn test_implicit_flow(#[case] did_method: &str) {
             logo_uri: None,
             extension: ClientMetadataParameters {
                 subject_syntax_types_supported: vec![SubjectSyntaxType::Did(DidMethod::from_str(did_method).unwrap())],
-                id_token_signed_response_alg: Some(Algorithm::EdDSA),
+                id_token_signed_response_alg: Some(JwsAlgorithm::EdDSA),
             },
             other: Default::default(),
         })
@@ -186,7 +186,7 @@ async fn test_implicit_flow(#[case] did_method: &str) {
     };
 
     // Create a new provider manager.
-    let provider_manager = ProviderManager::new(Arc::new(subject), vec![did_method], vec![Algorithm::EdDSA])
+    let provider_manager = ProviderManager::new(Arc::new(subject), vec![did_method], vec![JwsAlgorithm::EdDSA])
         .unwrap()
         .with_http_client(local_http_client());
 
@@ -283,7 +283,7 @@ async fn test_implicit_flow(#[case] did_method: &str) {
 #[tokio::test]
 async fn test_request_object_signed_by_another_did_is_refused() {
     let relying_party = KeySubject::new().await.unwrap();
-    let client_id = relying_party.identifier("did:key", Algorithm::EdDSA).await.unwrap();
+    let client_id = relying_party.identifier("did:key", JwsAlgorithm::EdDSA).await.unwrap();
     let another_party = KeySubject::new().await.unwrap();
 
     let authorization_request: AuthorizationRequest<Object<SIOPv2>> = AuthorizationRequest::<Object<SIOPv2>>::builder()
@@ -296,7 +296,7 @@ async fn test_request_object_signed_by_another_did_is_refused() {
             logo_uri: None,
             extension: ClientMetadataParameters {
                 subject_syntax_types_supported: vec![SubjectSyntaxType::Did(DidMethod::from_str("did:key").unwrap())],
-                id_token_signed_response_alg: Some(Algorithm::EdDSA),
+                id_token_signed_response_alg: Some(JwsAlgorithm::EdDSA),
             },
             other: Default::default(),
         })
@@ -307,14 +307,14 @@ async fn test_request_object_signed_by_another_did_is_refused() {
     let provider_manager = ProviderManager::new(
         Arc::new(KeySubject::new().await.unwrap()),
         vec!["did:key"],
-        vec![Algorithm::EdDSA],
+        vec![JwsAlgorithm::EdDSA],
     )
     .unwrap();
 
     // The request as each party signs it, passed by value under the relying party's Client Identifier.
     let mut requests = Vec::new();
     for signer in [relying_party, another_party] {
-        let request = RelyingPartyManager::new(Arc::new(signer), "did:key", vec![Algorithm::EdDSA])
+        let request = RelyingPartyManager::new(Arc::new(signer), "did:key", vec![JwsAlgorithm::EdDSA])
             .unwrap()
             .encode(&authorization_request)
             .await

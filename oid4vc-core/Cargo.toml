@@ -23,10 +23,9 @@ derive_more = { version = "2.1.1", features = ["display"] }
 ed25519-dalek = { version = "3.0.0", features = ["rand_core"] }
 getset = "0.1.2"
 http.workspace = true
-# `reqwest`: the hardened default HTTP client (`http_client`).
-identity-kit = { workspace = true, features = ["reqwest"] }
+# `reqwest`: the hardened default HTTP client (`http_client`). `ml-dsa`: ML-DSA signatures verify (`jwt`).
+identity-kit = { workspace = true, features = ["ml-dsa", "reqwest"] }
 is_empty = "0.3.0"
-jsonwebtoken.workspace = true
 nutype.workspace = true
 rand = "0.10"
 reqwest.workspace = true
@@ -42,10 +41,10 @@ utoipa = { workspace = true, optional = true }
 
 [dev-dependencies]
 wiremock = "0.6"
-jsonwebtoken = { workspace = true, features = ["aws_lc_rs"] }
 tokio.workspace = true
 
 [features]
 default = []
-test-utils = []
+# `KeyStoreSubject` signs with a key of identity-kit's `InMemoryKeyStore`.
+test-utils = ["identity-kit/in-memory"]
 utoipa = ["dep:utoipa"]

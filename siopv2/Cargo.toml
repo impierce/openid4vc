@@ -23,8 +23,8 @@ async-trait = "0.1.68"
 chrono.workspace = true
 futures = "0.3"
 getset.workspace = true
+identity-kit.workspace = true
 is_empty = "0.3.0"
-jsonwebtoken.workspace = true
 monostate.workspace = true
 reqwest.workspace = true
 reqwest-middleware.workspace = true
@@ -38,10 +38,8 @@ tracing.workspace = true
 url = { version = "2.3.1", features = ["serde"] }
 
 [dev-dependencies]
-jsonwebtoken = { workspace = true, features = ["aws_lc_rs"] }
 oid4vc-core = { workspace = true, features = ["test-utils"] }
 
 ed25519-dalek = { version = "3.0.0", features = ["rand_core"] }
-identity-kit.workspace = true
 rand = "0.10"
 wiremock = "0.6.5"

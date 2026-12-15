@@ -67,13 +67,12 @@ pub enum VpTokenValidationError {
 /// Default tolerance for clock differences between the verifier and the holders/issuers whose JWTs it validates.
 ///
 /// Without it, a wallet whose clock runs even slightly ahead produces a presentation whose `iat` lies in the future
-/// from the verifier's point of view, which would be rejected. 60 seconds matches the default leeway of the
-/// `jsonwebtoken` crate.
+/// from the verifier's point of view, which would be rejected. 60 seconds is a common default among JWT libraries.
 pub const DEFAULT_CLOCK_SKEW_LEEWAY: Duration = Duration::from_secs(60);
 
 /// The `typ` of a presentation JWT that carries a VCDM 2.0 presentation (`vc+sd-jwt` credentials) but predates the
-/// `vp+jwt` media type of VC-JOSE-COSE. `oid4vc_core::jwt::encode` signs a `VerifiablePresentationJwt` under it, and
-/// wallets that built presentations with `identity_credential` did too.
+/// `vp+jwt` media type of VC-JOSE-COSE. Wallets sign a `VerifiablePresentationJwt` under it with
+/// `oid4vc_core::jwt::encode`, and wallets that built presentations with `identity_credential` did too.
 const LEGACY_PRESENTATION_TYP: &str = "JWT";
 
 /// What [`VpTokenValidator`] does about a Credential Query with `trusted_authorities` (OID4VP 1.0, §6.1.1).
@@ -672,7 +671,7 @@ mod tests {
     }
 
     /// `presentation`, built into a [`VerifiablePresentationJwt`] for `VERIFIER` with `nonce` and signed by `holder`,
-    /// under `typ: JWT` as `oid4vc_core::jwt::encode` signs it.
+    /// under `typ: JWT` as a wallet signs it with `oid4vc_core::jwt::encode`.
     async fn sign_presentation(
         presentation: VerifiablePresentation,
         nonce: &str,

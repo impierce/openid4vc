@@ -1,5 +1,5 @@
+use crate::jwt::decode_header;
 use crate::utils::jwt::{get_unverified_jwt_claims, sd_jwt_to_jwt};
-use jsonwebtoken::decode_header;
 
 /// Extract the `kid` from a JWT header as a DID URL.
 ///

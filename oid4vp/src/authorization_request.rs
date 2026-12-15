@@ -1,8 +1,8 @@
 use crate::dcql::dcql_query::DcqlQuery;
 use crate::oid4vp::OID4VP;
 use anyhow::{Result, anyhow};
+use identity_kit::jose::JwsAlgorithm;
 use is_empty::IsEmpty;
-use jsonwebtoken::Algorithm;
 use monostate::MustBe;
 use nutype::nutype;
 use oid4vc_core::authorization_request::{Object, RedirectOrResponseUri};
@@ -223,12 +223,12 @@ pub struct VpFormatsSupported {
     validate(predicate = not_empty),
     derive(Debug, PartialEq, Clone, Serialize)
 )]
-pub struct AlgValues(Vec<Algorithm>);
+pub struct AlgValues(Vec<JwsAlgorithm>);
 
 impl<'de> Deserialize<'de> for AlgValues {
     fn deserialize<D: serde::Deserializer<'de>>(deserializer: D) -> std::result::Result<Self, D::Error> {
         let values = Vec::<serde_json::Value>::deserialize(deserializer)?;
-        let known: Vec<Algorithm> = values
+        let known: Vec<JwsAlgorithm> = values
             .iter()
             .filter_map(|value| serde_json::from_value(value.clone()).ok())
             .collect();
@@ -400,10 +400,30 @@ mod tests {
 
     #[test]
     fn alg_values_leave_out_algorithms_the_library_does_not_know() {
-        // OpenID4VP 1.0, Appendix B.3.4: fully-specified identifiers such as `Ed25519`; `ES256K`, `ES512` and
-        // `Ed448` are not `jsonwebtoken` algorithms either.
+        // OpenID4VP 1.0, Appendix B.3.4: fully-specified identifiers such as `Ed25519`; `ES512` and `Ed448` are not
+        // algorithms of identity-kit's `JwsAlgorithm` either.
         let alg_values: AlgValues = from_str(r#"["Ed25519","ES256","ES256K","EdDSA","ES512","Ed448",-7]"#).unwrap();
-        assert_eq!(alg_values.into_inner(), vec![Algorithm::ES256, Algorithm::EdDSA]);
+        assert_eq!(
+            alg_values.into_inner(),
+            vec![JwsAlgorithm::ES256, JwsAlgorithm::ES256K, JwsAlgorithm::EdDSA]
+        );
+    }
+
+    #[test]
+    fn alg_values_read_and_write_ml_dsa() {
+        // The `alg` values of RFC 9964, Section 3.
+        let json = r#"["ML-DSA-44","ML-DSA-65","ML-DSA-87","ES256"]"#;
+        let alg_values: AlgValues = from_str(json).unwrap();
+        assert_eq!(
+            alg_values.clone().into_inner(),
+            vec![
+                JwsAlgorithm::MlDsa44,
+                JwsAlgorithm::MlDsa65,
+                JwsAlgorithm::MlDsa87,
+                JwsAlgorithm::ES256
+            ]
+        );
+        assert_eq!(serde_json::to_string(&alg_values).unwrap(), json);
     }
 
     #[test]
@@ -424,15 +444,12 @@ mod tests {
         let client_metadata: ClientMetadataParameters = from_str(&json).unwrap();
         let dc_sd_jwt = client_metadata.vp_formats_supported.dc_sd_jwt.unwrap();
         let known = vec![
-            Algorithm::RS256,
-            Algorithm::RS384,
-            Algorithm::RS512,
-            Algorithm::PS256,
-            Algorithm::PS384,
-            Algorithm::PS512,
-            Algorithm::ES256,
-            Algorithm::ES384,
-            Algorithm::EdDSA,
+            JwsAlgorithm::RS256,
+            JwsAlgorithm::PS256,
+            JwsAlgorithm::ES256,
+            JwsAlgorithm::ES256K,
+            JwsAlgorithm::ES384,
+            JwsAlgorithm::EdDSA,
         ];
         assert_eq!(dc_sd_jwt.sd_jwt_alg_values.unwrap().into_inner(), known);
         assert_eq!(dc_sd_jwt.kb_jwt_alg_values.unwrap().into_inner(), known);
@@ -487,7 +504,9 @@ mod tests {
                 extension: ClientMetadataParameters {
                     vp_formats_supported: VpFormatsSupported {
                         jwt_vc_json: Some(JwtVcJsonParameters {
-                            alg_values: Some(AlgValues::try_new(vec![Algorithm::ES256, Algorithm::ES384]).unwrap()),
+                            alg_values: Some(
+                                AlgValues::try_new(vec![JwsAlgorithm::ES256, JwsAlgorithm::ES384]).unwrap(),
+                            ),
                         }),
                         ..Default::default()
                     },
@@ -521,10 +540,10 @@ mod tests {
                     vp_formats_supported: VpFormatsSupported {
                         dc_sd_jwt: Some(DcSdJwtParameters {
                             sd_jwt_alg_values: Some(
-                                AlgValues::try_new(vec![Algorithm::ES256, Algorithm::ES384]).unwrap(),
+                                AlgValues::try_new(vec![JwsAlgorithm::ES256, JwsAlgorithm::ES384]).unwrap(),
                             ),
                             kb_jwt_alg_values: Some(
-                                AlgValues::try_new(vec![Algorithm::ES256, Algorithm::ES384]).unwrap(),
+                                AlgValues::try_new(vec![JwsAlgorithm::ES256, JwsAlgorithm::ES384]).unwrap(),
                             ),
                         }),
                         ..Default::default()
