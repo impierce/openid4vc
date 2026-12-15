@@ -33,12 +33,24 @@ For an easy-to-use library that combines all the above specifications, please ch
 
 ### JWT signature algorithms
 
-The crates sign and verify JWTs with the JOSE types of [`identity-kit`](https://crates.io/crates/identity-kit): `EdDSA`, `ES256`, `ES256K` and ML-DSA-44, ML-DSA-65 and ML-DSA-87 ([RFC 9964](https://www.rfc-editor.org/rfc/rfc9964.html)) are verified out of the box.
-To verify `RS256` and `PS256`, for example a Request Object of a verifier with an RSA key, enable identity-kit's `rsa` feature in the application:
+The crates sign and verify JWTs with the JOSE types of [`identity-kit`](https://crates.io/crates/identity-kit).
+`EdDSA`, `ES256` and ML-DSA-44, ML-DSA-65 and ML-DSA-87 ([RFC 9964](https://www.rfc-editor.org/rfc/rfc9964.html)) are always verified.
+Two Cargo features, which every crate of the workspace has under the same name, add to that:
+
+| Feature     | Algorithms       | Default |
+| ----------- | ---------------- | ------- |
+| `secp256k1` | `ES256K`         | on      |
+| `rsa`       | `RS256`, `PS256` | off     |
+
+To verify `RS256` and `PS256`, for example a Request Object of a verifier with an RSA key, enable `rsa` on a crate the application depends on; it reaches `oid4vc-core` from any of them:
 
 ```toml
-identity-kit = { version = "0.7", features = ["rsa"] }
+siopv2 = { version = "<version>", features = ["rsa"] }
 ```
+
+What can be verified is not what is accepted: whoever verifies a JWT lists the algorithms it takes (the relying party for an ID Token, the provider for a Request Object, the credential issuer for a key proof), and a JWT signed with another is refused.
+`RS384`, `RS512`, `PS384`, `PS512`, `ES384` and `ES512` are not verified.
+[ADR 0003](docs/adr/0003-identity-kit-jose.md) lists what changed with the move from `jsonwebtoken`.
 
 ## Development
 

@@ -109,14 +109,16 @@ A `Subject` is a party that can identify itself (a DID or a JWK thumbprint, chos
 asks for a *subject syntax type* and an *algorithm* on every call because one subject may hold
 several keys (issue #76 added multi-algorithm support). `ExternalSign` lets a remote signer (HSM,
 KMS, mobile secure element) perform the raw signature. `Validator` is an enum over `Arc<dyn
-Subject>` or `Arc<dyn Verify>` with one job: `decode::<T>(jwt)`, which reads `kid` and `alg` from
-the header, resolves the key and verifies.
+Subject>` or `Arc<dyn Verify>` with one job: `decode::<T>(jwt, accepted_algorithms)`, which reads
+`kid` and `alg` from the header, refuses an algorithm the caller does not accept, resolves the key
+and verifies.
 
 Algorithms, headers and keys are identity-kit's `jose::{JwsAlgorithm, JwsHeader, Jwk}`
 ([ADR 0003](adr/0003-identity-kit-jose.md)), so a subject can sign with any algorithm identity-kit
 names, ML-DSA-44, ML-DSA-65 and ML-DSA-87 (RFC 9964) included. `Verify::public_key` returns the key
 as a `Jwk`, which carries its type, and `Verify::jws_verifier` names what checks the signature:
-`DefaultVerifier` unless an implementation overrides it.
+`DefaultVerifier` unless an implementation overrides it. A type that wraps another `Verify`
+forwards `jws_verifier`, or it verifies with `DefaultVerifier` whatever the wrapped type uses.
 
 `SubjectSyntaxType` is either `JwkThumbprint` (`urn:ietf:params:oauth:jwk-thumbprint`) or
 `Did(DidMethod)`, where `DidMethod` carries an optional namespace (`did:iota:smr`, issue #75).
@@ -168,10 +170,31 @@ helpers that serialize nested objects as JSON strings the way the specs expect.
 `oid4vc_core::jwt` signs and verifies every JWT that is not a credential or a presentation: Request
 Objects, ID Tokens and key proofs. `decode` verifies with a key the caller resolved, `decode_with_jwk`
 with the key in the `jwk` header (`EdDSA` and `ES256`), `decode_with_jwks` with the key of a JWK Set
-(`JwkSet`) that fits the header. All three take the `JwsVerifier` to verify with and check the same
-things: the header, with `crit` and the shared-secret algorithms (`HS256`, `HS384`, `HS512`) refused,
-the algorithm, the signature, and that the payload reads as the claims type. Registered claims
-(`exp`, `nbf`, `aud`) are the caller's to check.
+(`JwkSet`) that fits the header. All three take the algorithms the caller accepts and the
+`JwsVerifier` to verify with, and check the same things in the same order:
+
+1. The header reads: an `alg` that is a string, no member name twice, members of the right JSON type.
+2. The algorithm is one the caller accepts. There is no default: the relying party passes the
+   algorithms it asked for, the provider those it takes Request Objects in, the credential issuer
+   those it takes key proofs in. Shared-secret algorithms (`HS256`, `HS384`, `HS512`) and names that
+   are no algorithm are refused here.
+3. The key fits: its type and curve are the algorithm's, an `AKP` key names the algorithm, and on
+   the `kid` and JWK Set paths its `use`, `key_ops` and `alg` allow verifying with it.
+4. The header has no `crit`.
+5. The verifier accepts the signature.
+6. The payload is a JSON object without a member name twice, and reads as the claims type.
+
+Steps 1 to 4 and 6 are code of `oid4vc_core::jwt`, so they hold whatever `JwsVerifier` an
+application brings. Registered claims (`exp`, `nbf`, `aud`) are the caller's to check.
+
+`decode_header` and `extract_header` only do step 1: they read `kid`, `typ` and the name of the
+algorithm of any JWT, also of one the library does not verify. Metadata keeps algorithm names the
+same way: `AlgorithmName` (`id_token_signed_response_alg`) and `AlgValues` hold what an entity
+wrote, and `algorithm()` and `algorithms()` give the ones the library knows.
+
+`DefaultVerifier` always verifies EdDSA, ES256 and ML-DSA; the Cargo features `secp256k1` (on by
+default) and `rsa` (off by default) add ES256K, and RS256 and PS256. Every crate has both under the
+same name and passes them on to the crates it builds on.
 
 ### Verification
 
@@ -179,7 +202,7 @@ Credentials and presentations are verified with identity-kit's three extension p
 `resolver::KeyResolver` turns the key reference of a JWT into a public key (identity-kit's
 `Resolver` with the DID methods a verifier accepts, `CompositeKeyResolver` to add keys by value or
 the key sets of HTTPS issuers), a `jose::JwsVerifier` checks the signature (`DefaultVerifier`:
-EdDSA, ES256, ES256K with low `s` only, and ML-DSA-44, ML-DSA-65 and ML-DSA-87), and a `vc::validation::StatusCheck` checks the
+EdDSA, ES256, ES256K with low `s` only (feature `secp256k1`), and ML-DSA-44, ML-DSA-65 and ML-DSA-87), and a `vc::validation::StatusCheck` checks the
 `credentialStatus` entries and `status` claims (`StatusListCheck` for the Token Status List).
 `oid4vp`'s validator is generic over all three, so it is independent of any DID method or status
 list implementation.
