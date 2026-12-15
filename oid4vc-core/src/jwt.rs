@@ -89,9 +89,11 @@ impl From<String> for AlgorithmName {
 
 /// A JWK Set (RFC 7517, Section 5): the keys an entity publishes, such as the `jwks` of its metadata.
 ///
-/// Reading one leaves out the entries that are no key this library can read, such as one without a `kty` or with a
-/// member of the wrong type: "Implementations SHOULD ignore JWKs within a JWK Set that use "kty" values that are not
-/// understood by them, that are missing required members, or for which values are out of the supported ranges."
+/// Reading one leaves out the entries that are no key this library can read, such as one without a `kty`, with a
+/// member of the wrong type, or of a known `kty` without the public members of that type: "Implementations SHOULD
+/// ignore JWKs within a JWK Set that use "kty" values that are not understood by them, that are missing required
+/// members, or for which values are out of the supported ranges." An entry of a `kty` the library does not know is
+/// kept as it is; no JWT is verified with it.
 #[derive(Debug, Clone, Default, PartialEq, Eq, Serialize)]
 pub struct JwkSet {
     pub keys: Vec<Jwk>,
@@ -113,10 +115,17 @@ impl<'de> Deserialize<'de> for JwkSet {
         let keys = Entries::deserialize(deserializer)?
             .keys
             .into_iter()
-            .filter_map(|key| serde_json::from_value(key).ok())
+            .filter_map(|key| serde_json::from_value::<Jwk>(key).ok())
+            .filter(has_required_members)
             .collect();
         Ok(JwkSet { keys })
     }
+}
+
+/// Whether `key` has the members its `kty` requires (RFC 7518, Section 6; RFC 8037, Section 2; RFC 9964, Section 3):
+/// the ones its thumbprint is made of. A key of a `kty` the library does not know has none it could lack.
+fn has_required_members(key: &Jwk) -> bool {
+    !matches!(key.thumbprint_sha256(), Err(JwkError::MissingMember(_)))
 }
 
 /// The `alg` values of RFC 7518, Section 3.2: a MAC with a secret both sides hold. No JWT of these protocols is
@@ -335,7 +344,8 @@ where
 ///
 /// - The JWT has to be signed with one of `accepted_algorithms`: the algorithms the caller listed, asked for or is
 ///   configured with. A JWT signed with another is refused, whatever keys the set holds.
-/// - Only a key that fits is used: one of the type and curve the header's algorithm signs with, for signatures (`use`
+/// - Only a key that fits is used: one with the members its type requires, of the type and curve the header's
+///   algorithm signs with, for signatures (`use`
 ///   absent or `sig`, `key_ops` absent or with `verify`), and for that algorithm (`alg` absent or the same; an `AKP`
 ///   key always names its algorithm).
 /// - A JWT signed with a shared secret (`HS256` and the like) or with a critical extension (`crit`) is refused. Keys
@@ -364,7 +374,7 @@ where
 
     let mut fitting = jwks.keys.iter().filter(|key| {
         let named = header.kid().is_none_or(|kid| key.kid() == Some(kid));
-        named && is_key_of(algorithm, key) && is_for_verifying(algorithm, key)
+        named && has_required_members(key) && is_key_of(algorithm, key) && is_for_verifying(algorithm, key)
     });
     let key = match (fitting.next(), fitting.next()) {
         (Some(key), None) => key,

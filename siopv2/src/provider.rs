@@ -153,6 +153,8 @@ impl Provider {
         );
         let mut authorization_request = self
             .validate_request_object(authorization_request, async |client_id, request_object| {
+                // Refused before the keys of the client are asked for: the lookup is the caller's, and may be remote.
+                oid4vc_core::jwt::decode_header(&request_object)?.algorithm_among(self.request_object_algorithms())?;
                 let jwks = keys_of(client_id.clone()).await?;
                 let claims: serde_json::Value = oid4vc_core::jwt::decode_with_jwks(
                     &request_object,
@@ -796,6 +798,26 @@ mod tests {
             .unwrap_err()
             .to_string();
         assert!(error.contains("typ"), "{error}");
+    }
+
+    #[tokio::test]
+    async fn a_request_object_is_refused_before_its_keys_are_looked_up_when_its_algorithm_is_not_taken() {
+        let (_, request_object) = request_object_signed_with(JwsAlgorithm::ES256, FEDERATION_CLIENT_ID).await;
+        let wallet: SigningSubject = Arc::new(
+            KeyStoreSubject::new("did:test:wallet", "key-1", JwsAlgorithm::EdDSA)
+                .await
+                .unwrap(),
+        );
+
+        let error = Provider::new(wallet, vec!["did:test"], vec![JwsAlgorithm::EdDSA])
+            .unwrap()
+            .validate_request_with_keys(
+                by_value(FEDERATION_CLIENT_ID, &request_object),
+                async |_| -> Result<JwkSet> { panic!("no keys are looked up for an algorithm that is not taken") },
+            )
+            .await
+            .unwrap_err();
+        assert_eq!(format!("{error:#}"), "A JWT signed with ES256 is not accepted here.");
     }
 
     #[tokio::test]

@@ -136,7 +136,7 @@ pub trait Extension: Serialize + ... {
     async fn get_relying_party_supported_algorithms(request_parameters) -> Result<Vec<JwsAlgorithm>>;
     async fn get_relying_party_supported_syntax_types(request_parameters) -> Result<Vec<SubjectSyntaxType>>;
     fn build_authorization_response(jwts, user_input, redirect_uri, state) -> Result<AuthorizationResponse<Self>>;
-    async fn decode_authorization_response(validator, response) -> Result<ResponseItem>;
+    async fn decode_authorization_response(validator, response, accepted_algorithms) -> Result<ResponseItem>;
 }
 pub trait OpenID4VC {}          // marker: an Extension that is a real protocol (SIOPv2, OID4VP)
 pub struct Generic;              // Extension whose parameters are `serde_json::Value`
@@ -202,7 +202,8 @@ Credentials and presentations are verified with identity-kit's three extension p
 `resolver::KeyResolver` turns the key reference of a JWT into a public key (identity-kit's
 `Resolver` with the DID methods a verifier accepts, `CompositeKeyResolver` to add keys by value or
 the key sets of HTTPS issuers), a `jose::JwsVerifier` checks the signature (`DefaultVerifier`:
-EdDSA, ES256, ES256K with low `s` only (feature `secp256k1`), and ML-DSA-44, ML-DSA-65 and ML-DSA-87), and a `vc::validation::StatusCheck` checks the
+EdDSA, ES256, ES256K with low `s` only (feature `secp256k1`), RS256 and PS256 (feature `rsa`), and
+ML-DSA-44, ML-DSA-65 and ML-DSA-87), and a `vc::validation::StatusCheck` checks the
 `credentialStatus` entries and `status` claims (`StatusListCheck` for the Token Status List).
 `oid4vp`'s validator is generic over all three, so it is independent of any DID method or status
 list implementation.

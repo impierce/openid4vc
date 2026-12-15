@@ -1220,6 +1220,41 @@ async fn decode_with_jwks_verifies_ml_dsa_with_the_akp_key_of_its_algorithm() {
     }
 }
 
+#[tokio::test]
+async fn a_jwk_set_leaves_out_keys_without_the_members_of_their_type() {
+    // RFC 7517, Section 5: keys "that are missing required members" are ignored.
+    let subject = subject(JwsAlgorithm::EdDSA).await;
+    let key = serde_json::to_value(bare_key(&subject)).unwrap();
+    let jwks: JwkSet = serde_json::from_value(json!({
+        "keys": [
+            { "kty": "OKP", "crv": "Ed25519", "kid": "okp-without-x" },
+            { "kty": "OKP", "x": "11qYAYKxCrfVS_7TyWQHOg7hcvPapiMlrwIaaPcHURo", "kid": "okp-without-crv" },
+            { "kty": "EC", "crv": "P-256", "x": "f83OJ3D2xF1Bg8vub9tLe1gHMzV76e8Tus9uPHvRVEU", "kid": "ec-without-y" },
+            { "kty": "RSA", "e": "AQAB", "kid": "rsa-without-n" },
+            { "kty": "AKP", "alg": "ML-DSA-44", "kid": "akp-without-pub" },
+            { "kty": "AKP", "pub": "AAAA", "kid": "akp-without-alg" },
+            key,
+            { "kty": "FUTURE", "kid": "of-a-type-to-come" }
+        ]
+    }))
+    .unwrap();
+
+    let kids: Vec<_> = jwks.keys.iter().map(Jwk::kid).collect();
+    assert_eq!(kids, [None, Some("of-a-type-to-come")]);
+
+    // The one key that is left is the one a JWT without a `kid` is verified with.
+    let jwt = signed_for_jwks(&subject, "", &json!({})).await;
+    assert!(decode_with_jwks::<Value>(&jwt, &jwks, ALL, &DefaultVerifier).is_ok());
+
+    // A set built in code is not filtered when it is built: such a key fits no JWT all the same.
+    let incomplete: Jwk = serde_json::from_value(json!({ "kty": "OKP", "crv": "Ed25519" })).unwrap();
+    assert!(decode_with::<Value>(&jwt, vec![incomplete.clone(), bare_key(&subject)]).is_ok());
+    assert_eq!(
+        error(decode_with::<Value>(&jwt, vec![incomplete])),
+        "No key of the JWK Set fits the JWT (EdDSA)."
+    );
+}
+
 #[test]
 fn a_jwk_set_leaves_out_the_entries_that_are_no_key() {
     // RFC 7517, Section 5: keys that are not understood, lack a required member or are out of range are ignored.
