@@ -77,21 +77,29 @@ impl Provider {
     }
 
     /// TODO: Add more validation rules.
-    /// Takes a String and tries to parse it into an [`AuthorizationRequest<Object>`]. If the parsing fails, it tries to
-    /// parse the [`AuthorizationRequest<Object>`] from the `request` parameter of the [`AuthorizationRequest<ByValue>`]
-    /// or from the `request_uri` parameter of the [`AuthorizationRequest<ByReference>`].
+    /// Takes a String and parses the [`AuthorizationRequest<Object>`] from the `request` parameter of the
+    /// [`AuthorizationRequest<ByValue>`] or from the `request_uri` parameter of the [`AuthorizationRequest<ByReference>`].
+    /// Only a request without either parameter is parsed from its parameters in the open; a request with a malformed
+    /// one is refused. Parameters repeated outside a Request Object are ignored: "The authorization server MUST only
+    /// use the parameters in the Request Object, even if the same parameter is provided in the query parameter"
+    /// ([RFC 9101, Section 6.3](https://www.rfc-editor.org/rfc/rfc9101.html#section-6.3)).
     ///
     /// A Request Object is verified with the key its `kid` names, and has to be signed with one of
     /// [`Self::request_object_algorithms`]. When the Client Identifier is a DID, that key has to
     /// be one of that DID. A request with its parameters in the open is not signed at all, and a Client Identifier
     /// that is not a DID is not authenticated here: whether to accept either is the caller's decision.
     ///
+    /// A Request Object is refused when its `exp` is past or its `nbf` is to come (both optional), as in
+    /// [`Self::validate_request_with_keys`].
+    ///
     /// A Client Identifier with the `openid_federation:` prefix is refused: its Request Object has to be signed with
     /// the keys of its Trust Chain, see [`Self::validate_request_with_keys`].
     #[tracing::instrument(level = "debug", err, skip(self, authorization_request))]
     pub async fn validate_request(&self, authorization_request: String) -> Result<AuthorizationRequest<Object>> {
         tracing::debug!("Validating SIOPv2 authorization request");
-        if let Ok(authorization_request) = authorization_request.parse::<AuthorizationRequest<Object>>() {
+        if !has_request_object(&authorization_request)
+            && let Ok(authorization_request) = authorization_request.parse::<AuthorizationRequest<Object>>()
+        {
             ensure_not_federation(&authorization_request.body.client_id)?;
             tracing::info!(client_id = %authorization_request.body.client_id, "Successfully validated SIOPv2 authorization request");
             return Ok(authorization_request);
@@ -100,7 +108,11 @@ impl Provider {
         self.validate_request_object(authorization_request, async |client_id, request_object| {
             ensure_not_federation(&client_id)?;
             ensure_signed_by_client(&request_object, &client_id)?;
-            validator.decode(request_object, self.request_object_algorithms()).await
+            let authorization_request: AuthorizationRequest<Object> = validator
+                .decode(request_object, self.request_object_algorithms())
+                .await?;
+            ensure_valid_now(&authorization_request.body.rfc7519_claims)?;
+            Ok(authorization_request)
         })
         .await
     }
@@ -135,10 +147,8 @@ impl Provider {
         Fut: Future<Output = Result<JwkSet>>,
     {
         tracing::debug!("Validating SIOPv2 authorization request with keys of its client");
-        let has_request_object = AuthorizationRequest::<ByValue>::from_str(&authorization_request).is_ok()
-            || AuthorizationRequest::<ByReference>::from_str(&authorization_request).is_ok();
         anyhow::ensure!(
-            has_request_object,
+            has_request_object(&authorization_request),
             "The authorization request has no Request Object; its client cannot be authenticated with keys."
         );
         let mut authorization_request = self
@@ -347,6 +357,16 @@ fn ensure_signed_by_client(request_object: &str, client_id: &str) -> Result<()> 
         "The Request Object is not signed with a key of its Client Identifier; it is not processed."
     );
     Ok(())
+}
+
+/// Whether the request has a `request` or `request_uri` parameter, whatever its value: a malformed one, such as a
+/// `request_uri` that is not a URL, is refused on the Request Object path instead of leaving the request to its
+/// parameters in the open.
+fn has_request_object(authorization_request: &str) -> bool {
+    url::Url::parse(authorization_request).is_ok_and(|url| {
+        url.query_pairs()
+            .any(|(parameter, _)| parameter == "request" || parameter == "request_uri")
+    })
 }
 
 /// Refuses an `openid_federation:` Client Identifier on a path that authenticates no client by its Trust Chain: anyone
@@ -615,10 +635,13 @@ mod tests {
 
     const FEDERATION_CLIENT_ID: &str = "openid_federation:https://verifier.example";
 
+    /// The DID of the test subject, whose key signs the Request Objects of [`signed_request_object`].
+    const DID_CLIENT_ID: &str = "did:test:123";
+
     /// A Request Object the test subject signs, with this `typ` and these claims on top of a SIOPv2 request of
     /// `client_id`, and the JWK Set with the subject's key under its `kid`.
     async fn signed_request_object(client_id: &str, typ: &str, claims: serde_json::Value) -> (String, JwkSet) {
-        let subject = Arc::new(TestSubject::new("did:test:123".to_string(), "key_id".to_string()).unwrap());
+        let subject = Arc::new(TestSubject::new(DID_CLIENT_ID.to_string(), format!("{DID_CLIENT_ID}#key_id")).unwrap());
         let header = JwsHeader::new(JwsAlgorithm::EdDSA).with_typ(typ);
         let mut request = serde_json::json!({
             "scope": "openid",
@@ -857,6 +880,141 @@ mod tests {
         for request in [by_value(FEDERATION_CLIENT_ID, &request_object), unsigned.to_string()] {
             let error = provider().validate_request(request).await.unwrap_err().to_string();
             assert!(error.contains("Trust Chain"), "{error}");
+        }
+    }
+
+    #[tokio::test]
+    async fn a_request_object_of_a_did_client_is_refused_when_expired_or_not_valid_yet() {
+        let now = chrono::Utc::now().timestamp();
+        for (claims, expected) in [
+            (serde_json::json!({ "exp": now - 60 }), Some("expired")),
+            (
+                serde_json::json!({ "nbf": now + 3600, "exp": now + 7200 }),
+                Some("`nbf`"),
+            ),
+            // An `nbf` within the leeway is accepted, for a wallet clock running behind.
+            (serde_json::json!({ "nbf": now + 30, "exp": now + 60 }), None),
+            (serde_json::json!({}), None),
+        ] {
+            let (request_object, _) = signed_request_object(DID_CLIENT_ID, "oauth-authz-req+jwt", claims.clone()).await;
+            let result = provider()
+                .validate_request(by_value(DID_CLIENT_ID, &request_object))
+                .await;
+            match expected {
+                Some(expected) => {
+                    let error = result.unwrap_err().to_string();
+                    assert!(error.contains(expected), "{claims}: {error}");
+                }
+                None => assert_eq!(result.unwrap().body.client_id, DID_CLIENT_ID, "{claims}"),
+            }
+        }
+    }
+
+    const OPEN_CLIENT_ID: &str = "https://verifier.example";
+
+    /// The request followed by the parameters of a request in the open, with another `redirect_uri` and `nonce` than
+    /// the Request Object of [`signed_request_object`] and a `state` it does not have.
+    fn with_parameters_repeated_outside(request: &str) -> String {
+        format!(
+            "{request}&scope=openid&response_type=id_token&redirect_uri={}&response_mode=direct_post\
+             &client_metadata={}&nonce=open&state=open",
+            encoded("https://attacker.example/cb"),
+            encoded(r#"{"subject_syntax_types_supported":["did:test"]}"#)
+        )
+    }
+
+    #[tokio::test]
+    async fn parameters_repeated_outside_a_request_object_are_ignored() {
+        let (request_object, _) =
+            signed_request_object(OPEN_CLIENT_ID, "oauth-authz-req+jwt", serde_json::json!({})).await;
+        let request = with_parameters_repeated_outside(&by_value(OPEN_CLIENT_ID, &request_object));
+        assert!(request.parse::<AuthorizationRequest<Object>>().is_ok());
+
+        let authorization_request = provider().validate_request(request).await.unwrap();
+
+        // RFC 9101, Section 6.3: "only use the parameters in the Request Object".
+        assert_eq!(
+            authorization_request.body.uri.uri().as_str(),
+            "https://verifier.example/cb"
+        );
+        assert_eq!(authorization_request.body.extension["nonce"], "n-0S6_WzA2Mj");
+        assert_eq!(authorization_request.body.state, None);
+    }
+
+    #[tokio::test]
+    async fn parameters_repeated_outside_a_request_object_by_reference_are_ignored() {
+        use wiremock::{
+            Mock, MockServer, ResponseTemplate,
+            matchers::{method, path},
+        };
+        let (request_object, _) =
+            signed_request_object(OPEN_CLIENT_ID, "oauth-authz-req+jwt", serde_json::json!({})).await;
+        let mock_server = MockServer::start().await;
+        Mock::given(method("GET"))
+            .and(path("/request"))
+            .respond_with(ResponseTemplate::new(200).set_body_string(request_object))
+            .expect(1)
+            .mount(&mock_server)
+            .await;
+        let request = with_parameters_repeated_outside(&format!(
+            "openid://?client_id={}&request_uri={}",
+            encoded(OPEN_CLIENT_ID),
+            encoded(&format!("{}/request", mock_server.uri()))
+        ));
+        assert!(request.parse::<AuthorizationRequest<Object>>().is_ok());
+
+        let authorization_request = provider()
+            .with_http_client(reqwest::Client::new())
+            .validate_request(request)
+            .await
+            .unwrap();
+
+        assert_eq!(
+            authorization_request.body.uri.uri().as_str(),
+            "https://verifier.example/cb"
+        );
+        assert_eq!(authorization_request.body.extension["nonce"], "n-0S6_WzA2Mj");
+        assert_eq!(authorization_request.body.state, None);
+    }
+
+    #[tokio::test]
+    async fn a_forged_request_object_is_refused_when_parameters_are_repeated_outside_it() {
+        let (request_object, _) =
+            signed_request_object(OPEN_CLIENT_ID, "oauth-authz-req+jwt", serde_json::json!({})).await;
+        let (_, signature) = request_object.rsplit_once('.').unwrap();
+        let (forged, _) = signed_request_object(
+            OPEN_CLIENT_ID,
+            "oauth-authz-req+jwt",
+            serde_json::json!({ "redirect_uri": "https://attacker.example/cb" }),
+        )
+        .await;
+        let (forged, _) = forged.rsplit_once('.').unwrap();
+        let forged = format!("{forged}.{signature}");
+
+        let error = provider()
+            .validate_request(with_parameters_repeated_outside(&by_value(OPEN_CLIENT_ID, &forged)))
+            .await
+            .unwrap_err();
+        assert!(
+            format!("{error:#}").contains("signature verification failed"),
+            "{error:#}"
+        );
+    }
+
+    #[tokio::test]
+    async fn a_malformed_request_object_parameter_is_refused_with_parameters_in_the_open() {
+        let open = with_parameters_repeated_outside(&format!("openid://?client_id={}", encoded(OPEN_CLIENT_ID)));
+        // Neither a JWT nor a URL; the query parser turns JSON values into objects and arrays.
+        for parameter in [
+            "request_uri=not-a-url",
+            "request_uri=%2Frelative",
+            "request=%7B%22a%22%3A1%7D",
+            "request=%5B1%5D",
+        ] {
+            let request = format!("{open}&{parameter}");
+            assert!(request.parse::<AuthorizationRequest<Object>>().is_ok(), "{parameter}");
+
+            assert!(provider().validate_request(request).await.is_err(), "{parameter}");
         }
     }
 
