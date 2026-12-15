@@ -169,7 +169,9 @@ helpers that serialize nested objects as JSON strings the way the specs expect.
 
 `oid4vc_core::jwt` signs and verifies every JWT that is not a credential or a presentation: Request
 Objects, ID Tokens and key proofs. `decode` verifies with a key the caller resolved, `decode_with_jwk`
-with the key in the `jwk` header (`EdDSA` and `ES256`), `decode_with_jwks` with the key of a JWK Set
+with the key in the `jwk` header (`EdDSA`, `ES256` and ML-DSA, whose key is an `AKP` key of the
+header's algorithm, [ADR 0004](adr/0004-akp-keys-by-value.md)), `decode_with_jwks` with the key of a
+JWK Set
 (`JwkSet`) that fits the header. All three take the algorithms the caller accepts and the
 `JwsVerifier` to verify with, and check the same things in the same order:
 
@@ -212,10 +214,11 @@ list implementation.
 Everything in OID4VCI 1.0 as data, plus the wallet side as a client. There is no issuer server in
 this crate; `CredentialIssuer` holds the issuer's `Subject`, `CredentialIssuerMetadata` and
 `AuthorizationServerMetadata` and validates proofs of possession: `validate_proofs` by the key
-their `kid` names; `validate_proofs_for_configuration` also by the `jwk` in their header, when the
-Credential Configuration asked for binds to `jwk`. It also requires the `typ`, the `iat`, an `aud`
-that names this issuer and, when that configuration lists algorithms for `jwt` proofs, one of
-those, and returns the key each proof was verified with. The server is in `oid4vc-manager`.
+their `kid` names; `validate_proofs_for_configuration` also by the `jwk` in their header (an
+Ed25519, a P-256 or an ML-DSA key), when the Credential Configuration asked for binds to `jwk`. It
+also requires the `typ`, the `iat`, an `aud` that names this issuer and, when that configuration
+lists algorithms for `jwt` proofs, one of those, and returns the key each proof was verified with.
+The server is in `oid4vc-manager`.
 
 - **Credential Offer**: `CredentialOffer` (by value or `credential_offer_uri`), rendered to and
   parsed from the `openid-credential-offer://` URL; `Grants` with `authorization_code`
@@ -262,7 +265,7 @@ those, and returns the key each proof was verified with. The server is in `oid4v
   offer, discover both metadata documents, PAR, authorize, token, nonce, credential (selecting the
   proof algorithm and subject syntax type the issuer supports, and naming the key by `jwk` for an
   issuer that binds to a JWK and to none of the Wallet's syntax types, with an algorithm whose key
-  has a JWK form), interactive authorization
+  has a JWK form here: EdDSA, ES256 and ML-DSA), interactive authorization
   and follow-up, notification.
 - **`utoipa`**: `ToSchema` on the wire types, tested against the generated OpenAPI document in
   `oid4vci/tests/openapi_schemas.rs`.
@@ -339,13 +342,15 @@ Thin, opinionated wrappers plus the only server in the workspace:
   `axum` `Server` with the routes `/.well-known/oauth-authorization-server`,
   `/.well-known/openid-credential-issuer`, `/credential_offer`, `/par`, `/authorize`, `/token`,
   `/credential`, `/notification`, plus an optional extension `Router`. `Storage` is the trait the
-  server reads everything from (configurations, codes, token and credential responses, state).
+  server reads everything from (configurations, codes, token and credential responses, state). The
+  server reads a request body of up to 2 MiB and answers `413 Payload Too Large` to a longer one; a
+  Credential Request with a key proof that carries an ML-DSA-87 key is about 11 kB.
 - `methods::KeySubject` is the development `Subject`: `did:key` over an Ed25519 key in an
   identity-kit `KeyStore` (`InMemoryKeyStore` for `KeySubject::new`), signing through `KeySigner` or
   an optional `ExternalSign`. `methods::KeyValidator` (and `KeySubject`'s `Verify`) resolves the
   `kid` of a JWT to an Ed25519 or P-256 `did:key` key, for `EdDSA` and `ES256`; the `kid` must be a
   DID URL naming the key's verification method. `did:key` cannot hold an ML-DSA key, so a subject
-  with one resolves its `kid` in its own `Verify`.
+  with one resolves its `kid` in its own `Verify`, or proves the key by value in a key proof.
 - `tests/` are the end-to-end flows: pre-authorized code (with and without batch and by-reference
   offer), authorization code, SIOPv2 implicit flow over `did:key` and a custom method, OID4VP
   implicit flow, all over `wiremock` and an in-memory `Storage`.

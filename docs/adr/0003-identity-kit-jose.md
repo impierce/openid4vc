@@ -97,6 +97,7 @@ key without its type, could not hand such a key to the verification.
     returned in one form: the public members of its type (`kty`, `crv`, `x` and, for P-256, `y`).
     Whatever else a sender put into the `jwk` (`kid`, `use`, `key_ops`, `alg`, `x5c`, members of
     its own) is neither acted on nor returned, so that the same key is the same `ProofKey::Jwk`.
+    [ADR 0004](0004-akp-keys-by-value.md) adds ML-DSA keys to this path, as `AKP` keys.
 
 ### Features
 
@@ -121,7 +122,8 @@ key without its type, could not hand such a key to the verification.
   Tokens, the algorithm negotiation of `Provider`, `ProviderManager` and `Wallet`, `AlgValues` and
   `id_token_signed_response_alg`. `did:key` and `did:jwk` cannot hold ML-DSA keys, so
   `KeySubject` and `KeyValidator` stay with Ed25519 and P-256; a subject with an ML-DSA key
-  resolves its `kid` another way.
+  resolves its `kid` another way, or proves the key by value in a key proof
+  ([ADR 0004](0004-akp-keys-by-value.md)).
 - Breaking for every implementation of `Sign`, `Verify`, `Subject` and `Extension`, and for every
   caller that names an algorithm, builds a header, passes a JWK Set or verifies a JWT.
 - The application no longer chooses a crypto backend for `jsonwebtoken`. identity-kit still
@@ -188,7 +190,7 @@ Metadata:
 ### For those who implement or wrap the traits
 
 - An implementation of `Verify` returns a `Jwk`; `jwt::public_jwk` makes one of the bytes of an
-  Ed25519 or P-256 key.
+  Ed25519 or P-256 key, and of an ML-DSA key since [ADR 0004](0004-akp-keys-by-value.md).
 - A wrapper around a `Verify` forwards `jws_verifier` (10).
 - `KeyStoreSubject` of the `test-utils` feature signs any header it is given with
   `sign_as_is`, unchecked: it is for tests of what a verifier refuses.
