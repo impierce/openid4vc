@@ -149,6 +149,48 @@ async fn post(credential_issuer: &Server<MemoryStorage>, body: String) -> (Statu
     (response.status(), response.text().await.unwrap())
 }
 
+/// What the Credential Endpoint answers to a request with this body that is longer than it reads: the status.
+///
+/// The request announces the whole body but sends only [`MAX_REQUEST_BODY`] + 1 bytes of it, the bytes the Credential
+/// Endpoint reads before it refuses. A server that refuses a body closes the connection; bytes sent after it stopped
+/// reading make some systems reset the connection and drop the answer.
+async fn status_of_a_too_long_request(credential_issuer: &Server<MemoryStorage>, body: String) -> StatusCode {
+    use std::io::{BufRead, BufReader, Write};
+
+    assert!(body.len() > MAX_REQUEST_BODY, "{} bytes", body.len());
+    let credential_endpoint = credential_issuer
+        .credential_issuer_manager
+        .credential_issuer
+        .metadata
+        .credential_endpoint
+        .clone();
+    let address = credential_endpoint.socket_addrs(|| None).unwrap()[0];
+    let head = format!(
+        "POST {} HTTP/1.1\r\nHost: {address}\r\nAuthorization: Bearer {}\r\nContent-Type: application/json\r\n\
+         Content-Length: {}\r\n\r\n",
+        credential_endpoint.path(),
+        ACCESS_TOKEN.as_str(),
+        body.len()
+    );
+    tokio::task::spawn_blocking(move || {
+        let mut stream = std::net::TcpStream::connect(address).unwrap();
+        stream
+            .set_read_timeout(Some(std::time::Duration::from_secs(60)))
+            .unwrap();
+        stream.write_all(head.as_bytes()).unwrap();
+        stream.write_all(&body.as_bytes()[..=MAX_REQUEST_BODY]).unwrap();
+        let mut status_line = String::new();
+        BufReader::new(stream).read_line(&mut status_line).unwrap();
+        let status = status_line
+            .split(' ')
+            .nth(1)
+            .unwrap_or_else(|| panic!("{status_line:?}"));
+        StatusCode::from_u16(status.parse().unwrap()).unwrap()
+    })
+    .await
+    .unwrap()
+}
+
 /// Asserts that the Credential Endpoint issues one credential for this request.
 async fn assert_issued(credential_issuer: &Server<MemoryStorage>, body: String, case: &str) {
     let (status, text) = post(credential_issuer, body).await;
@@ -421,13 +463,13 @@ async fn the_credential_endpoint_reads_a_request_with_ml_dsa_key_proofs_and_none
     let padded_to = |length: usize| format!("{request}{}", " ".repeat(length - request.len()));
     assert_issued(&credential_issuer, padded_to(MAX_REQUEST_BODY), "the longest request").await;
     for length in [MAX_REQUEST_BODY + 1, 2 * MAX_REQUEST_BODY] {
-        let (status, _) = post(&credential_issuer, padded_to(length)).await;
+        let status = status_of_a_too_long_request(&credential_issuer, padded_to(length)).await;
         assert_eq!(status, StatusCode::PAYLOAD_TOO_LARGE, "{length} bytes");
     }
 
     // A proof far longer than any key proof is: the valid one with 4 MiB added to its signature.
     let far_longer = format!("{}{}", proofs[2], "A".repeat(4 * 1024 * 1024));
-    let (status, _) = post(&credential_issuer, credential_request(&[far_longer])).await;
+    let status = status_of_a_too_long_request(&credential_issuer, credential_request(&[far_longer])).await;
     assert_eq!(status, StatusCode::PAYLOAD_TOO_LARGE);
 
     // Long, and read: a signature that is not one of the algorithm is refused as any proof that is not valid.
