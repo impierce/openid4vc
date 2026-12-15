@@ -48,7 +48,8 @@ pub enum ProofKeyReference {
     #[default]
     Kid,
     /// By value, in `jwk`: the public key itself. For an issuer whose `cryptographic_binding_methods_supported`
-    /// has `jwk`.
+    /// has `jwk`, and for a key of one of [`jwt::JWK_ALGORITHMS`]: an Ed25519 key, a P-256 key, or an ML-DSA key as an
+    /// `AKP` key (RFC 9964).
     Jwk,
 }
 

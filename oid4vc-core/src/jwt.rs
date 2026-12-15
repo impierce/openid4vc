@@ -278,8 +278,15 @@ where
     verify(jwt, &header, public_key, algorithm, verifier)
 }
 
-/// The algorithms whose public keys [`public_jwk`] writes as a JWK and [`decode_with_jwk`] verifies with.
-pub const JWK_ALGORITHMS: [JwsAlgorithm; 2] = [JwsAlgorithm::EdDSA, JwsAlgorithm::ES256];
+/// The algorithms whose public keys [`public_jwk`] writes as a JWK and [`decode_with_jwk`] verifies with: EdDSA, ES256
+/// and the three parameter sets of ML-DSA.
+pub const JWK_ALGORITHMS: [JwsAlgorithm; 5] = [
+    JwsAlgorithm::EdDSA,
+    JwsAlgorithm::ES256,
+    JwsAlgorithm::MlDsa44,
+    JwsAlgorithm::MlDsa65,
+    JwsAlgorithm::MlDsa87,
+];
 
 /// The members of a JWK that are private (RFC 7518, Section 6; RFC 9964, Section 3).
 const PRIVATE_JWK_MEMBERS: [&str; 9] = ["d", "p", "q", "dp", "dq", "qi", "oth", "k", "priv"];
@@ -289,9 +296,13 @@ const PRIVATE_JWK_MEMBERS: [&str; 9] = ["d", "p", "q", "dp", "dq", "qi", "oth", 
 ///
 /// The JWT has to be signed with one of `accepted_algorithms` that is also one of [`JWK_ALGORITHMS`]. The key has to
 /// be a public key of that algorithm; a `jwk` with a private member is refused. The key is verified with, and
-/// returned, as [`public_jwk`] writes it: `kty`, `crv`, `x` and, for P-256, `y`. Whatever else the sender put in the
-/// `jwk` (`kid`, `use`, `key_ops`, `alg`, `x5c`, members of its own) is neither acted on nor returned, so two JWTs
-/// with the same key give the same key.
+/// returned, as [`public_jwk`] writes it: `kty`, `crv`, `x` and, for P-256, `y`; for ML-DSA `kty`, `alg` and `pub`.
+/// Whatever else the sender put in the `jwk` (`kid`, `use`, `key_ops`, `x5c`, members of its own, and `alg` for a key
+/// that is not an `AKP` key) is neither acted on nor returned, so two JWTs with the same key give the same key.
+///
+/// An ML-DSA key is an `AKP` key (RFC 9964, Section 3), which is a key of one parameter set: its `alg` has to be the
+/// `alg` of the header, and its `pub` a public key of that parameter set's length (1312, 1952 or 2592 bytes). A key
+/// that is not is refused before the signature is looked at.
 ///
 /// The signature shows that the sender holds the key, not whose key it is. That is what an OpenID4VCI key proof is
 /// for; never use this for a JWT whose signer has to be identified.
@@ -321,7 +332,8 @@ where
         "The `jwk` in the header holds a private key."
     );
     // The key has to be one the algorithm signs with, in the one form a JWK has for it: a P-256 key with its
-    // coordinates split unevenly is not one any consumer of the returned JWK accepts.
+    // coordinates split unevenly, or an `AKP` key of another parameter set than the header names, is not one any
+    // consumer of the returned JWK accepts.
     let not_of_the_algorithm = || anyhow!("The `jwk` in the header is not a key {algorithm} signs with");
     let jwk: Jwk = serde_json::from_value(Value::Object(jwk.clone())).map_err(|_| not_of_the_algorithm())?;
     let jwk = canonical_public_jwk(&jwk, algorithm).map_err(|_| not_of_the_algorithm())?;
@@ -520,7 +532,8 @@ where
 /// Encodes and signs a JWT whose header carries the signer's public key as `jwk`, and no `kid`: for a JWT that
 /// names its key by value, such as an OpenID4VCI key proof for an issuer that binds credentials to a JWK. The
 /// algorithm is one of [`JWK_ALGORITHMS`], and the key is written as [`public_jwk`] writes it, whatever other members
-/// the key of the signer has.
+/// the key of the signer has. For ML-DSA, the key of the signer has to be an `AKP` key whose `alg` is the algorithm
+/// of the header.
 #[tracing::instrument(level = "debug", err, skip(signer, claims))]
 pub async fn encode_with_jwk<C, S>(
     signer: Arc<S>,
@@ -546,25 +559,53 @@ where
     sign(signer, JsonWebToken::new(header, claims), subject_syntax_type).await
 }
 
-/// The public key of `key` as [`public_jwk`] writes it: the members of its type only, so no `kid`, `alg` or `use`, and
-/// never a private one.
+/// The public key of `key` as [`public_jwk`] writes it: the members of its type only, so no `kid` or `use`, no `alg`
+/// unless the key is an `AKP` key, and never a private member.
 fn canonical_public_jwk(key: &Jwk, algorithm: JwsAlgorithm) -> Result<Jwk> {
-    let not_of_the_algorithm = |_| anyhow!("The key is not a key {algorithm} signs with");
+    let not_of_the_algorithm = || anyhow!("The key is not a key {algorithm} signs with");
     match algorithm {
-        JwsAlgorithm::EdDSA => public_jwk(&key.ed25519_public_bytes().map_err(not_of_the_algorithm)?, algorithm),
-        JwsAlgorithm::ES256 => public_jwk(&key.p256_public_bytes().map_err(not_of_the_algorithm)?, algorithm),
+        JwsAlgorithm::EdDSA => public_jwk(
+            &key.ed25519_public_bytes().map_err(|_| not_of_the_algorithm())?,
+            algorithm,
+        ),
+        JwsAlgorithm::ES256 => public_jwk(&key.p256_public_bytes().map_err(|_| not_of_the_algorithm())?, algorithm),
+        JwsAlgorithm::MlDsa44 | JwsAlgorithm::MlDsa65 | JwsAlgorithm::MlDsa87 => {
+            // "The alg JSON Web Key (JWK) parameter ... is REQUIRED for all AKP keys" (RFC 9964, Section 3), and it
+            // names the one parameter set the key is of: a key of another set, or of none, is not a key of this
+            // algorithm, whatever the length of its `pub`.
+            ensure!(
+                key.kty() == "AKP" && key.alg() == Some(algorithm.as_str()),
+                not_of_the_algorithm()
+            );
+            let public_key = key
+                .pub_key()
+                .and_then(|public_key| URL_SAFE_NO_PAD.decode(public_key).ok())
+                .ok_or_else(not_of_the_algorithm)?;
+            public_jwk(&public_key, algorithm)
+        }
         _ => Err(anyhow!("Unsupported algorithm {algorithm}")),
     }
 }
 
-/// A public key as a JWK with the members of its type only (`kty`, `crv`, `x` and, for P-256, `y`), for an
-/// implementation of [`Verify`] that holds its keys as bytes: the 32 bytes of an Ed25519 key for `EdDSA`, the
-/// uncompressed SEC1 point of a P-256 key for `ES256`. Bytes that are no point of the curve are refused.
+/// A public key as a JWK with the members of its type only, for an implementation of [`Verify`] that holds its keys
+/// as bytes:
+///
+/// - `EdDSA`: the 32 bytes of an Ed25519 key, as `kty`, `crv` and `x`;
+/// - `ES256`: the uncompressed SEC1 point of a P-256 key, as `kty`, `crv`, `x` and `y`;
+/// - `ML-DSA-44`, `ML-DSA-65` and `ML-DSA-87`: the public key as FIPS 204 encodes it (1312, 1952 or 2592 bytes), as an
+///   `AKP` key with `kty`, `alg` and `pub` (RFC 9964, Section 3).
+///
+/// Bytes of another length are refused, and so are bytes that are no point of the curve. Every byte string of the
+/// right length is an ML-DSA public key.
 pub fn public_jwk(public_key: &[u8], algorithm: JwsAlgorithm) -> Result<Jwk> {
     match (algorithm, public_key) {
         (JwsAlgorithm::EdDSA, key) if key.len() == 32 => Ok(Jwk::from_ed25519_public(key)?),
         (JwsAlgorithm::ES256, [0x04, coordinates @ ..]) if coordinates.len() == 64 => {
             Ok(Jwk::from_p256_public(public_key)?)
+        }
+        (JwsAlgorithm::MlDsa44 | JwsAlgorithm::MlDsa65 | JwsAlgorithm::MlDsa87, key) => {
+            Jwk::from_ml_dsa_public(algorithm, key)
+                .map_err(|_| anyhow!("A public key of {} bytes is not one {algorithm} signs with", key.len()))
         }
         (JwsAlgorithm::EdDSA | JwsAlgorithm::ES256, key) => Err(anyhow!(
             "A public key of {} bytes is not one {algorithm} signs with",

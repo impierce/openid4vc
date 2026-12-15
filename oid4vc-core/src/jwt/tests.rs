@@ -410,7 +410,7 @@ async fn every_path_verifies_a_jwt_signed_with_an_accepted_algorithm() {
 
         for accepted_algorithms in [&[algorithm][..], &[JwsAlgorithm::MlDsa87, algorithm][..], ALL] {
             let results = on_every_path(&subject, r#","typ":"JWT""#, payload, accepted_algorithms).await;
-            assert_eq!(results.len(), if algorithm == JwsAlgorithm::MlDsa44 { 3 } else { 4 });
+            assert_eq!(results.len(), 4);
             for (path, result) in results {
                 let claims = result.unwrap_or_else(|error| panic!("{path}, {algorithm}: {error}"));
                 assert_eq!(claims, json!({ "iss": "did:test:123", "nonce": "n-0S6_WzA2Mj" }));
@@ -828,25 +828,29 @@ async fn a_signature_the_verifier_refuses_is_refused() {
 
 // A JWT that names its key by `jwk`.
 
-/// Signs with the test key and has a public key with more members than its type has.
-struct WithALabelledKey(TestSubject);
+/// Signs as `subject` does and has its public key with more members than the type of the key has.
+struct WithALabelledKey<S> {
+    subject: S,
+    algorithm: JwsAlgorithm,
+}
 
-impl WithALabelledKey {
+impl WithALabelledKey<TestSubject> {
     fn new() -> Arc<Self> {
-        Arc::new(WithALabelledKey(
-            TestSubject::new("did:test:123".to_string(), "key_id".to_string()).unwrap(),
-        ))
+        Arc::new(WithALabelledKey {
+            subject: TestSubject::new("did:test:123".to_string(), "key_id".to_string()).unwrap(),
+            algorithm: JwsAlgorithm::EdDSA,
+        })
     }
 }
 
 #[async_trait::async_trait]
-impl Sign for WithALabelledKey {
+impl<S: Sign> Sign for WithALabelledKey<S> {
     async fn key_id(&self, subject_syntax_type: &str, algorithm: JwsAlgorithm) -> Option<String> {
-        self.0.key_id(subject_syntax_type, algorithm).await
+        self.subject.key_id(subject_syntax_type, algorithm).await
     }
 
     async fn sign(&self, message: &str, subject_syntax_type: &str, algorithm: JwsAlgorithm) -> Result<Vec<u8>> {
-        self.0.sign(message, subject_syntax_type, algorithm).await
+        self.subject.sign(message, subject_syntax_type, algorithm).await
     }
 
     fn external_signer(&self) -> Option<Arc<dyn crate::authentication::sign::ExternalSign>> {
@@ -855,12 +859,12 @@ impl Sign for WithALabelledKey {
 }
 
 #[async_trait::async_trait]
-impl Verify for WithALabelledKey {
+impl<S: Verify> Verify for WithALabelledKey<S> {
     async fn public_key(&self, kid: &str) -> Result<Jwk> {
-        let key = self.0.public_key(kid).await?;
+        let key = self.subject.public_key(kid).await?;
         Ok(key
             .with_kid(kid)
-            .with_alg("EdDSA")
+            .with_alg(self.algorithm.as_str())
             .with_key_use("sig")
             .with_key_ops(["verify"]))
     }
@@ -905,17 +909,27 @@ async fn decode_with_jwk_verifies_with_the_key_in_the_header_and_returns_it_in_o
         let members: Vec<&String> = canonical_json.as_object().unwrap().keys().collect();
         assert_eq!(members.len(), if algorithm == JwsAlgorithm::ES256 { 4 } else { 3 });
 
-        // What the sender adds to the key is neither acted on nor returned.
-        for additions in [
+        // What the sender adds to the key is neither acted on nor returned. The `alg` of an `AKP` key is a member of
+        // its type, so not among these: `decode_with_jwk_refuses_an_akp_key_of_another_algorithm_than_the_header`.
+        let mut every_addition = vec![
             json!({}),
             json!({ "kid": "did:example:someone-else#key-1" }),
             json!({ "use": "sig", "alg": algorithm.as_str(), "key_ops": ["verify"] }),
             json!({ "use": "enc" }),
             json!({ "key_ops": ["encrypt"] }),
-            json!({ "alg": "RS256" }),
             json!({ "x5c": ["MIIB"], "x5u": "https://attacker.example/chain.pem" }),
+            json!({ "x5t": "dGh1bWJwcmludA", "x5t#S256": "dGh1bWJwcmludA" }),
             json!({ "a_member_of_its_own": { "is": "there" } }),
-        ] {
+            // The members of another key type.
+            json!({ "n": "AQAB", "e": "AQAB" }),
+        ];
+        if canonical.kty() == "AKP" {
+            every_addition.push(json!({ "crv": "Ed25519", "x": "11qYAYKxCrfVS_7TyWQHOg7hcvPapiMlrwIaaPcHURo" }));
+        } else {
+            every_addition.push(json!({ "alg": "RS256" }));
+            every_addition.push(json!({ "alg": "ML-DSA-65", "pub": "AAAA" }));
+        }
+        for additions in every_addition {
             let mut jwk = canonical_json.clone();
             jwk.as_object_mut()
                 .unwrap()
@@ -933,21 +947,23 @@ async fn decode_with_jwk_verifies_with_the_key_in_the_header_and_returns_it_in_o
 
 #[tokio::test]
 async fn decode_with_jwk_refuses_a_kid_next_to_the_jwk() {
-    let subject = subject(JwsAlgorithm::EdDSA).await;
-    let jwk = serde_json::to_value(bare_key(&subject)).unwrap();
+    for algorithm in [JwsAlgorithm::EdDSA, JwsAlgorithm::MlDsa65] {
+        let subject = subject(algorithm).await;
+        let jwk = serde_json::to_value(bare_key(&subject)).unwrap();
 
-    // The control, and the same JWT with a `kid`: each is signed correctly.
-    let without_kid = signed_with_jwk(&subject, &jwk, "").await;
-    assert!(decode_with_jwk::<Value>(&without_kid, ALL, &DefaultVerifier).is_ok());
+        // The control, and the same JWT with a `kid`: each is signed correctly.
+        let without_kid = signed_with_jwk(&subject, &jwk, "").await;
+        assert!(decode_with_jwk::<Value>(&without_kid, ALL, &DefaultVerifier).is_ok());
 
-    // "jwk: ... It MUST NOT be present if kid is present" (OpenID4VCI 1.0, Appendix F.1).
-    for kid in [r#""did:test:123#key-1""#, r#""""#, "null"] {
-        let with_kid = signed_with_jwk(&subject, &jwk, &format!(r#","kid":{kid}"#)).await;
-        assert_eq!(
-            error(decode_with_jwk::<Value>(&with_kid, ALL, &DefaultVerifier)),
-            "A JWT that names its key by `jwk` must not have a `kid`.",
-            "{kid}"
-        );
+        // "jwk: ... It MUST NOT be present if kid is present" (OpenID4VCI 1.0, Appendix F.1).
+        for kid in [r#""did:test:123#key-1""#, r#""""#, "null"] {
+            let with_kid = signed_with_jwk(&subject, &jwk, &format!(r#","kid":{kid}"#)).await;
+            assert_eq!(
+                error(decode_with_jwk::<Value>(&with_kid, ALL, &DefaultVerifier)),
+                "A JWT that names its key by `jwk` must not have a `kid`.",
+                "{algorithm}, {kid}"
+            );
+        }
     }
 }
 
@@ -967,21 +983,31 @@ async fn decode_with_jwk_refuses_a_header_without_a_key() {
 
 #[tokio::test]
 async fn decode_with_jwk_refuses_a_key_with_a_private_member() {
-    let subject = subject(JwsAlgorithm::EdDSA).await;
-    let public = serde_json::to_value(bare_key(&subject)).unwrap();
+    // "The priv parameter contains private information and MUST NOT be present in public keys" (RFC 9964, Section 3):
+    // the seed of an `AKP` key, as `d` is the private key of an `OKP` key.
+    for algorithm in [JwsAlgorithm::EdDSA, JwsAlgorithm::MlDsa44] {
+        let subject = subject(algorithm).await;
+        let public = serde_json::to_value(bare_key(&subject)).unwrap();
+        let control = signed_with_jwk(&subject, &public, "").await;
+        assert!(decode_with_jwk::<Value>(&control, ALL, &DefaultVerifier).is_ok());
 
-    // Whatever the value: the key is handed on, and a private member has no place in it.
-    for member in ["d", "p", "q", "dp", "dq", "qi", "oth", "k", "priv"] {
-        for value in [json!("c2VjcmV0"), Value::Null] {
-            let mut jwk = public.clone();
-            jwk[member] = value;
-            let jwt = signed_with_jwk(&subject, &jwk, "").await;
+        // Whatever the value: the key is handed on, and a private member has no place in it.
+        for member in ["d", "p", "q", "dp", "dq", "qi", "oth", "k", "priv"] {
+            for value in [
+                json!("c2VjcmV0"),
+                json!("AAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAA"),
+                Value::Null,
+            ] {
+                let mut jwk = public.clone();
+                jwk[member] = value;
+                let jwt = signed_with_jwk(&subject, &jwk, "").await;
 
-            assert_eq!(
-                error(decode_with_jwk::<Value>(&jwt, ALL, &DefaultVerifier)),
-                "The `jwk` in the header holds a private key.",
-                "{member}"
-            );
+                assert_eq!(
+                    error(decode_with_jwk::<Value>(&jwt, ALL, &DefaultVerifier)),
+                    "The `jwk` in the header holds a private key.",
+                    "{algorithm}, {member}"
+                );
+            }
         }
     }
 }
@@ -1058,31 +1084,448 @@ async fn decode_with_jwk_refuses_a_key_that_is_not_one_of_the_algorithm() {
     );
 }
 
+// A JWT that names an ML-DSA key by `jwk`: an `AKP` key (RFC 9964).
+
+/// The length of the public key of an ML-DSA parameter set (RFC 9964, Table 1; FIPS 204, Table 2).
+fn ml_dsa_public_key_len(algorithm: JwsAlgorithm) -> usize {
+    match algorithm {
+        JwsAlgorithm::MlDsa44 => 1312,
+        JwsAlgorithm::MlDsa65 => 1952,
+        JwsAlgorithm::MlDsa87 => 2592,
+        other => panic!("{other} is not ML-DSA"),
+    }
+}
+
+/// The example of RFC 9964, Appendix A.1 for `algorithm` (Figures 3, 4 and 5), as it is there but for its folded
+/// lines, which are joined.
+fn rfc9964_example(algorithm: JwsAlgorithm) -> Value {
+    let example = match algorithm {
+        JwsAlgorithm::MlDsa44 => include_str!("../../tests/examples/rfc9964_ml_dsa_44.json"),
+        JwsAlgorithm::MlDsa65 => include_str!("../../tests/examples/rfc9964_ml_dsa_65.json"),
+        JwsAlgorithm::MlDsa87 => include_str!("../../tests/examples/rfc9964_ml_dsa_87.json"),
+        other => panic!("{other} is not ML-DSA"),
+    };
+    serde_json::from_str(example).unwrap()
+}
+
+fn from_hex(text: &str) -> Vec<u8> {
+    (0..text.len())
+        .step_by(2)
+        .map(|at| u8::from_str_radix(&text[at..at + 2], 16).unwrap())
+        .collect()
+}
+
+/// The refusal of a JWT `subject` signs correctly over a header with `jwk` as its `jwk`. The verifier takes every
+/// signature for valid, so the JWT is refused for its key, and the verifier is not asked.
+async fn refusal_of_the_key(subject: &KeyStoreSubject, jwk: &Value) -> String {
+    let jwt = signed_with_jwk(subject, jwk, "").await;
+    let verifier = Permissive::default();
+    let error = decode_with_jwk::<Value>(&jwt, ALL, &verifier)
+        .err()
+        .unwrap_or_else(|| panic!("a JWT with the key {jwk} is taken"))
+        .to_string();
+    assert_eq!(verifier.count(), 0, "{jwk}");
+    error
+}
+
+#[test]
+fn public_jwk_of_an_ml_dsa_key() {
+    for algorithm in ML_DSA {
+        let example = rfc9964_example(algorithm);
+        let public_key = from_hex(example["raw_public_key"].as_str().unwrap());
+        assert_eq!(public_key.len(), ml_dsa_public_key_len(algorithm));
+
+        let jwk = public_jwk(&public_key, algorithm).unwrap();
+
+        // The key of the example without its `kid` and its `priv`.
+        assert_eq!(
+            serde_json::to_value(&jwk).unwrap(),
+            json!({ "kty": "AKP", "alg": algorithm.as_str(), "pub": example["jwk"]["pub"] })
+        );
+        // "See the kid values in the JWK and COSE Key examples in Appendix A for examples of AKP thumbprints"
+        // (RFC 9964, Section 6).
+        assert_eq!(
+            jwk.thumbprint_sha256().unwrap(),
+            example["jwk"]["kid"].as_str().unwrap()
+        );
+
+        // The JWS of the example verifies with it, and no other signing input does.
+        let (signing_input, signature) = example["jws"].as_str().unwrap().rsplit_once('.').unwrap();
+        let signature = URL_SAFE_NO_PAD.decode(signature).unwrap();
+        assert_eq!(signature, from_hex(example["raw_signature"].as_str().unwrap()));
+        let verify =
+            |signing_input: &str| DefaultVerifier.verify(algorithm, signing_input.as_bytes(), &signature, &jwk);
+        assert!(verify(signing_input).is_ok(), "{algorithm}");
+        assert!(verify(&signing_input.replace('.', ".e")).is_err(), "{algorithm}");
+    }
+}
+
+#[test]
+fn public_jwk_refuses_an_ml_dsa_key_of_another_length_than_its_parameter_set_has() {
+    for algorithm in ML_DSA {
+        let length = ml_dsa_public_key_len(algorithm);
+        assert!(public_jwk(&vec![0x5a; length], algorithm).is_ok());
+
+        // One byte short, one byte long, the lengths of the other parameter sets, and of other keys.
+        let other_sets = ML_DSA.into_iter().filter(|other| *other != algorithm);
+        let lengths = [length - 1, length + 1, 0, 32, 65, 2 * length]
+            .into_iter()
+            .chain(other_sets.map(ml_dsa_public_key_len));
+        for other_length in lengths {
+            let error = public_jwk(&vec![0x5a; other_length], algorithm).unwrap_err();
+            assert_eq!(
+                error.to_string(),
+                format!("A public key of {other_length} bytes is not one {algorithm} signs with")
+            );
+        }
+    }
+}
+
 #[tokio::test]
-async fn a_jwt_that_names_its_key_by_jwk_is_not_signed_with_ml_dsa() {
-    let subject = subject(JwsAlgorithm::MlDsa65).await;
+async fn a_jwt_signed_with_ml_dsa_names_its_key_by_jwk_as_an_akp_key() {
+    for algorithm in ML_DSA {
+        let subject = subject(algorithm).await;
+        let claims = json!({ "aud": "https://issuer.example", "iat": 1593436422 });
+        let header = JwsHeader::new(algorithm).with_typ("openid4vci-proof+jwt");
+        let jwt = encode_with_jwk(subject.clone(), header, claims.clone(), "did:test")
+            .await
+            .unwrap();
 
-    let error_of_encoding = encode_with_jwk(
-        subject.clone(),
-        JwsHeader::new(JwsAlgorithm::MlDsa65),
-        json!({}),
-        "did:test",
-    )
-    .await
-    .unwrap_err();
-    assert!(
-        error_of_encoding
+        // The header has the key with `kty`, `alg` and `pub` (RFC 9964, Section 3), and no `kid`.
+        let header = decode_header(&jwt).unwrap();
+        assert!(!header.has("kid"));
+        assert_eq!(header.alg(), algorithm.as_str());
+        let public_key = URL_SAFE_NO_PAD.decode(subject.public_jwk().pub_key().unwrap()).unwrap();
+        assert_eq!(public_key.len(), ml_dsa_public_key_len(algorithm));
+        let canonical = json!({ "kty": "AKP", "alg": algorithm.as_str(), "pub": URL_SAFE_NO_PAD.encode(&public_key) });
+        assert_eq!(header.get("jwk"), Some(&canonical));
+
+        let verifier = CountingVerifier::default();
+        let (decoded, key): (Value, Jwk) = decode_with_jwk(&jwt, &[algorithm], &verifier).unwrap();
+        assert_eq!(decoded, claims);
+        assert_eq!(verifier.count(), 1);
+        assert_eq!(serde_json::to_value(&key).unwrap(), canonical);
+        // The thumbprint of the key the subject holds (RFC 9964, Section 6: `alg`, `kty`, `pub`).
+        assert_eq!(
+            key.thumbprint_sha256().unwrap(),
+            subject.public_jwk().thumbprint_sha256().unwrap()
+        );
+        // The returned key is one a JWT is verified with.
+        let again: Value = decode(&jwt, &key, &[algorithm], &DefaultVerifier).unwrap();
+        assert_eq!(again, claims);
+
+        // Signed with an algorithm the caller does not accept, the other parameter sets among them.
+        let others: Vec<JwsAlgorithm> = ALL.iter().copied().filter(|other| *other != algorithm).collect();
+        let verifier = Permissive::default();
+        assert_eq!(
+            error(decode_with_jwk::<Value>(&jwt, &others, &verifier)),
+            format!("A JWT signed with {algorithm} is not accepted here.")
+        );
+        assert_eq!(
+            error(decode_with_jwk::<Value>(&jwt, &[], &verifier)),
+            format!("A JWT signed with {algorithm} is not accepted here.")
+        );
+        assert_eq!(verifier.count(), 0);
+    }
+}
+
+/// A subject whose public key has more members than its type has.
+#[tokio::test]
+async fn encode_with_jwk_names_an_akp_key_with_the_members_of_its_type_only() {
+    for algorithm in ML_DSA {
+        let key_store_subject = KeyStoreSubject::new("did:test:123", "key-1", algorithm).await.unwrap();
+        let bare = serde_json::to_value(bare_key(&key_store_subject)).unwrap();
+        let subject = Arc::new(WithALabelledKey {
+            subject: key_store_subject,
+            algorithm,
+        });
+        let labelled = subject.public_key(KID).await.unwrap();
+        assert_eq!(labelled.kid(), Some(KID));
+        assert_eq!(labelled.key_use(), Some("sig"));
+
+        let jwt = encode_with_jwk(subject, JwsHeader::new(algorithm), json!({}), "did:test")
+            .await
+            .unwrap();
+
+        assert_eq!(decode_header(&jwt).unwrap().get("jwk"), Some(&bare));
+        assert!(decode_with_jwk::<Value>(&jwt, &[algorithm], &DefaultVerifier).is_ok());
+    }
+}
+
+#[tokio::test]
+async fn encode_with_jwk_refuses_a_key_that_is_not_one_of_the_algorithm_of_the_header() {
+    let refusal = async |key_of: JwsAlgorithm, header: JwsAlgorithm| {
+        encode_with_jwk(subject(key_of).await, JwsHeader::new(header), json!({}), "did:test")
+            .await
+            .unwrap_err()
             .to_string()
-            .contains("Unsupported algorithm ML-DSA-65"),
-        "{error_of_encoding}"
-    );
+    };
 
-    let key = serde_json::to_value(subject.public_jwk()).unwrap();
-    let with_jwk = signed_with_jwk(&subject, &key, "").await;
+    // An `AKP` key is a key of one parameter set.
+    for key_of in ML_DSA {
+        for header in JWK_ALGORITHMS.into_iter().filter(|header| *header != key_of) {
+            assert_eq!(
+                refusal(key_of, header).await,
+                format!("The key is not a key {header} signs with"),
+                "{key_of}"
+            );
+        }
+    }
+    for header in ML_DSA {
+        for key_of in [JwsAlgorithm::EdDSA, JwsAlgorithm::ES256] {
+            assert_eq!(
+                refusal(key_of, header).await,
+                format!("The key is not a key {header} signs with"),
+                "{key_of}"
+            );
+        }
+    }
+    // An algorithm whose key has no `jwk` form here.
     assert_eq!(
-        error(decode_with_jwk::<Value>(&with_jwk, ALL, &DefaultVerifier)),
-        "Unsupported algorithm ML-DSA-65"
+        refusal(JwsAlgorithm::EdDSA, JwsAlgorithm::RS256).await,
+        "Unsupported algorithm RS256"
     );
+}
+
+/// "The alg JSON Web Key (JWK) parameter ... is REQUIRED for all AKP keys" (RFC 9964, Section 3), and it names the
+/// one parameter set the key is of.
+#[tokio::test]
+async fn decode_with_jwk_refuses_an_akp_key_of_another_algorithm_than_the_header() {
+    for algorithm in ML_DSA {
+        let subject = subject(algorithm).await;
+        let key = serde_json::to_value(bare_key(&subject)).unwrap();
+        let not_of_the_algorithm = format!("The `jwk` in the header is not a key {algorithm} signs with");
+
+        // The key is the one that signed and its `pub` is of the length the header's algorithm has: only the `alg`
+        // differs. The other parameter sets, other algorithms, and what is no name of an algorithm.
+        let other_sets = ML_DSA.into_iter().filter(|other| *other != algorithm);
+        let other_names = other_sets.map(|other| json!(other.as_str())).chain([
+            json!("EdDSA"),
+            json!("ES256"),
+            json!(algorithm.as_str().to_lowercase()),
+            json!(format!("{algorithm} ")),
+            json!(""),
+            Value::Null,
+            json!(65),
+            json!([algorithm.as_str()]),
+        ]);
+        for alg in other_names {
+            let mut jwk = key.clone();
+            jwk["alg"] = alg.clone();
+            assert_eq!(refusal_of_the_key(&subject, &jwk).await, not_of_the_algorithm, "{alg}");
+        }
+
+        // No `alg` at all.
+        let mut without_alg = key.clone();
+        without_alg.as_object_mut().unwrap().remove("alg");
+        assert_eq!(refusal_of_the_key(&subject, &without_alg).await, not_of_the_algorithm);
+
+        // The key of another parameter set as it is, `alg` and `pub`.
+        for other in ML_DSA.into_iter().filter(|other| *other != algorithm) {
+            let another = KeyStoreSubject::new("did:test:456", "key-1", other).await.unwrap();
+            let key_of_another_set = serde_json::to_value(bare_key(&another)).unwrap();
+            assert_eq!(
+                refusal_of_the_key(&subject, &key_of_another_set).await,
+                not_of_the_algorithm,
+                "{other}"
+            );
+        }
+    }
+}
+
+/// "The size of pub ... for each of these algorithms is defined in Table 2 of US NIST [FIPS-204]" (RFC 9964,
+/// Section 5): 1312, 1952 and 2592 bytes.
+#[tokio::test]
+async fn decode_with_jwk_refuses_an_akp_key_whose_pub_is_not_a_public_key_of_the_algorithm() {
+    for algorithm in ML_DSA {
+        let subject = subject(algorithm).await;
+        let key = serde_json::to_value(bare_key(&subject)).unwrap();
+        let public_key = URL_SAFE_NO_PAD.decode(key["pub"].as_str().unwrap()).unwrap();
+        let length = ml_dsa_public_key_len(algorithm);
+        assert_eq!(public_key.len(), length);
+        let not_of_the_algorithm = format!("The `jwk` in the header is not a key {algorithm} signs with");
+        let with_pub = |public_key: Value| {
+            let mut jwk = key.clone();
+            jwk["pub"] = public_key;
+            jwk
+        };
+
+        // Another length, under the `alg` of the header: a byte short, a byte long, nothing, the length of another
+        // key type and of the other parameter sets.
+        let other_sets = ML_DSA.into_iter().filter(|other| *other != algorithm);
+        let other_lengths = [length - 1, length + 1, 0, 32, 2 * length]
+            .into_iter()
+            .chain(other_sets.map(ml_dsa_public_key_len));
+        for other_length in other_lengths {
+            let other_key: Vec<u8> = public_key.iter().copied().cycle().take(other_length).collect();
+            let jwk = with_pub(json!(URL_SAFE_NO_PAD.encode(other_key)));
+            assert_eq!(
+                refusal_of_the_key(&subject, &jwk).await,
+                not_of_the_algorithm,
+                "{other_length} bytes"
+            );
+        }
+
+        // Not base64url without padding (RFC 7515, Section 2), or no text.
+        let text = key["pub"].as_str().unwrap();
+        for not_base64url in [
+            json!(format!("{text}=")),
+            json!(format!("{text}==")),
+            json!(format!("{text} ")),
+            json!(format!("{text}\n")),
+            json!(base64::engine::general_purpose::STANDARD.encode(vec![0xff; length])),
+            json!(public_key),
+            Value::Null,
+            json!(1),
+        ] {
+            assert_eq!(
+                refusal_of_the_key(&subject, &with_pub(not_base64url)).await,
+                not_of_the_algorithm
+            );
+        }
+        let mut without_pub = key.clone();
+        without_pub.as_object_mut().unwrap().remove("pub");
+        assert_eq!(refusal_of_the_key(&subject, &without_pub).await, not_of_the_algorithm);
+
+        // The same bytes in another text: the last character has bits that are not part of the key. A key of 2592
+        // bytes fills its last character.
+        if !length.is_multiple_of(3) {
+            const ALPHABET: &[u8] = b"ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789-_";
+            let last = text.bytes().last().unwrap();
+            let next = ALPHABET[ALPHABET.iter().position(|character| *character == last).unwrap() + 1];
+            let other_text = format!("{}{}", &text[..text.len() - 1], next as char);
+            assert_eq!(
+                base64::engine::general_purpose::GeneralPurpose::new(
+                    &base64::alphabet::URL_SAFE,
+                    base64::engine::general_purpose::NO_PAD.with_decode_allow_trailing_bits(true)
+                )
+                .decode(&other_text)
+                .unwrap(),
+                public_key
+            );
+            assert_eq!(
+                refusal_of_the_key(&subject, &with_pub(json!(other_text))).await,
+                not_of_the_algorithm
+            );
+        }
+    }
+}
+
+#[tokio::test]
+async fn decode_with_jwk_refuses_a_key_of_another_type_than_the_algorithm_of_the_header_signs_with() {
+    let ed25519 = subject(JwsAlgorithm::EdDSA).await;
+    let p256 = subject(JwsAlgorithm::ES256).await;
+    let ed25519_key = serde_json::to_value(bare_key(&ed25519)).unwrap();
+    let p256_key = serde_json::to_value(bare_key(&p256)).unwrap();
+
+    for algorithm in ML_DSA {
+        let ml_dsa = subject(algorithm).await;
+        let akp_key = serde_json::to_value(bare_key(&ml_dsa)).unwrap();
+
+        // An `AKP` key under EdDSA and ES256.
+        for classical in [&ed25519, &p256] {
+            assert_eq!(
+                refusal_of_the_key(classical, &akp_key).await,
+                format!(
+                    "The `jwk` in the header is not a key {} signs with",
+                    classical.algorithm()
+                )
+            );
+        }
+
+        // An `OKP` and an `EC` key under ML-DSA, also with the `alg` an `AKP` key would have.
+        let not_of_the_algorithm = format!("The `jwk` in the header is not a key {algorithm} signs with");
+        for classical_key in [&ed25519_key, &p256_key] {
+            assert_eq!(refusal_of_the_key(&ml_dsa, classical_key).await, not_of_the_algorithm);
+            let mut named = classical_key.clone();
+            named["alg"] = json!(algorithm.as_str());
+            assert_eq!(refusal_of_the_key(&ml_dsa, &named).await, not_of_the_algorithm);
+        }
+
+        // The members of an `AKP` key under another `kty`, or under none.
+        for kty in [
+            json!("OKP"),
+            json!("EC"),
+            json!("RSA"),
+            json!("akp"),
+            json!("AKP "),
+            json!(""),
+        ] {
+            let mut jwk = akp_key.clone();
+            jwk["kty"] = kty.clone();
+            assert_eq!(refusal_of_the_key(&ml_dsa, &jwk).await, not_of_the_algorithm, "{kty}");
+        }
+        // With the members of an `OKP` key next to them, which the key then is.
+        let mut both = ed25519_key.clone();
+        both["alg"] = akp_key["alg"].clone();
+        both["pub"] = akp_key["pub"].clone();
+        assert_eq!(refusal_of_the_key(&ml_dsa, &both).await, not_of_the_algorithm);
+        let mut without_kty = akp_key.clone();
+        without_kty.as_object_mut().unwrap().remove("kty");
+        assert_eq!(refusal_of_the_key(&ml_dsa, &without_kty).await, not_of_the_algorithm);
+    }
+}
+
+#[tokio::test]
+async fn decode_with_jwk_refuses_an_ml_dsa_jwt_that_is_tampered_with_or_that_another_key_signed() {
+    for algorithm in ML_DSA {
+        let subject = subject(algorithm).await;
+        let key = serde_json::to_value(bare_key(&subject)).unwrap();
+        let jwt = signed_with_jwk(&subject, &key, "").await;
+        assert!(decode_with_jwk::<Value>(&jwt, ALL, &DefaultVerifier).is_ok());
+        let refused = |jwt: String| {
+            let error = error(decode_with_jwk::<Value>(&jwt, ALL, &DefaultVerifier));
+            assert!(error.contains("signature verification failed"), "{algorithm}: {error}");
+        };
+        let [header, payload, signature]: [&str; 3] = jwt.split('.').collect::<Vec<_>>().try_into().unwrap();
+
+        // Another payload, and another header that names the same key.
+        let other_payload = URL_SAFE_NO_PAD.encode(r#"{"iat":1593436423}"#);
+        refused([header, &other_payload, signature].join("."));
+        let other_header = URL_SAFE_NO_PAD.encode(format!(r#"{{"alg":"{algorithm}","typ":"JWT","jwk":{key}}}"#));
+        refused([&other_header, payload, signature].join("."));
+
+        // A signature with one bit flipped, at its start and at its end.
+        let signature_bytes = URL_SAFE_NO_PAD.decode(signature).unwrap();
+        for at in [0, signature_bytes.len() - 1] {
+            let mut tampered = signature_bytes.clone();
+            tampered[at] ^= 0x01;
+            refused([header, payload, &URL_SAFE_NO_PAD.encode(tampered)].join("."));
+        }
+
+        // Signed correctly by `subject`, over a header that carries the key of another subject of the algorithm.
+        let another = KeyStoreSubject::new("did:test:456", "key-1", algorithm).await.unwrap();
+        let another_key = serde_json::to_value(bare_key(&another)).unwrap();
+        refused(signed_with_jwk(&subject, &another_key, "").await);
+    }
+}
+
+/// The keys of RFC 9964, Appendix A.1 in a `jwk` header: the example has the private key, which is refused, and its
+/// public key gives the key with the thumbprint the example names it by.
+#[test]
+fn decode_with_jwk_gives_the_public_key_of_rfc9964_and_refuses_the_key_with_its_seed() {
+    for algorithm in ML_DSA {
+        let example = rfc9964_example(algorithm);
+        let private_key = &example["jwk"];
+        assert_eq!(private_key["priv"], "AAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAA");
+        let jwt_naming = |jwk: &Value| unsigned(&format!(r#"{{"alg":"{algorithm}","jwk":{jwk}}}"#));
+        let verifier = Permissive::default();
+
+        assert_eq!(
+            error(decode_with_jwk::<Value>(&jwt_naming(private_key), ALL, &verifier)),
+            "The `jwk` in the header holds a private key."
+        );
+        assert_eq!(verifier.count(), 0);
+
+        let mut public_key = private_key.clone();
+        public_key.as_object_mut().unwrap().remove("priv");
+        let (_, key): (Value, Jwk) = decode_with_jwk(&jwt_naming(&public_key), ALL, &verifier).unwrap();
+        assert_eq!(
+            serde_json::to_value(&key).unwrap(),
+            json!({ "kty": "AKP", "alg": algorithm.as_str(), "pub": private_key["pub"] })
+        );
+        assert_eq!(key.thumbprint_sha256().unwrap(), private_key["kid"].as_str().unwrap());
+    }
 }
 
 // A JWT verified with a key of a JWK Set.
@@ -1456,7 +1899,10 @@ fn public_jwk_refuses_a_key_that_does_not_fit_the_algorithm() {
     assert!(public_jwk(&[0x00; 32], JwsAlgorithm::ES256).is_err());
     assert!(public_jwk(&[0x00; 31], JwsAlgorithm::EdDSA).is_err());
     assert!(public_jwk(&[0x00; 32], JwsAlgorithm::RS256).is_err());
-    assert!(public_jwk(&[0x00; 1952], JwsAlgorithm::MlDsa65).is_err());
+    // The length of an ML-DSA-65 key, for an algorithm that is not ML-DSA.
+    assert!(public_jwk(&[0x00; 1952], JwsAlgorithm::RS256).is_err());
+    assert!(public_jwk(&[0x00; 1952], JwsAlgorithm::EdDSA).is_err());
+    assert!(public_jwk(&[0x00; 1952], JwsAlgorithm::ES256).is_err());
 }
 
 #[test]
