@@ -773,10 +773,10 @@ async fn the_algorithm_is_checked_before_the_key_and_the_key_before_the_rest_of_
         assert_eq!(error(with_the_jwk), refusal);
     }
     // The same for an algorithm `decode_with_jwk` takes from no caller.
-    let ml_dsa = unsigned(&format!(r#"{{"alg":"ML-DSA-44","kid":"{KID}"}}"#));
+    let es256k = unsigned(&format!(r#"{{"alg":"ES256K","kid":"{KID}"}}"#));
     assert_eq!(
-        error(decode_with_jwk::<Value>(&ml_dsa, ALL, &verifier)),
-        "Unsupported algorithm ML-DSA-44"
+        error(decode_with_jwk::<Value>(&es256k, ALL, &verifier)),
+        "Unsupported algorithm ES256K"
     );
 
     // An accepted algorithm, a key that does not fit and a critical extension: the key is what is refused.
