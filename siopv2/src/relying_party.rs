@@ -1,12 +1,11 @@
 use crate::siopv2::SIOPv2;
 use anyhow::Result;
-use identity_kit::jose::{JwsAlgorithm, JwsHeader};
 use oid4vc_core::{
     SubjectSyntaxType, Validator,
     authentication::subject::SigningSubject,
     authorization_request::{AuthorizationRequest, Object},
     authorization_response::AuthorizationResponse,
-    jwt,
+    jwt::{self, JwsAlgorithm, JwsHeader},
     openid4vc_extension::{Extension, ResponseHandle},
 };
 use std::collections::HashMap;
@@ -60,12 +59,21 @@ impl RelyingParty {
     )]
     /// Validates a [`AuthorizationResponse`] by decoding the header of the id_token, fetching the public key corresponding to
     /// the key identifier and finally decoding the id_token using the public key and by validating the signature.
+    ///
+    /// `accepted_algorithms` are the algorithms the relying party takes an ID Token under: what it asked for with
+    /// `id_token_signed_response_alg`. A token signed with another is refused.
     #[tracing::instrument(level = "debug", err, skip(self, authorization_response))]
     pub async fn validate_response<E: Extension>(
         &self,
         authorization_response: &AuthorizationResponse<E>,
+        accepted_algorithms: &[JwsAlgorithm],
     ) -> Result<<E::ResponseHandle as ResponseHandle>::ResponseItem> {
         tracing::debug!("Validating authorization response for Relying Party");
-        E::decode_authorization_response(Validator::Subject(self.subject.clone()), authorization_response).await
+        E::decode_authorization_response(
+            Validator::Subject(self.subject.clone()),
+            authorization_response,
+            accepted_algorithms,
+        )
+        .await
     }
 }

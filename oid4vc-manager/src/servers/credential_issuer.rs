@@ -210,13 +210,14 @@ async fn credential<S: Storage>(
     };
 
     // The proofs are validated for the Credential Configuration asked for: one that binds to a JWK takes a proof
-    // that names its key by `jwk`.
+    // that names its key by `jwk`. They have to be signed with an algorithm this issuer takes key proofs in.
     let validated_proofs = match credential_issuer_manager
         .credential_issuer
         .validate_proofs_for_configuration(
             credential_request.proofs.unwrap(),
             Validator::Subject(credential_issuer_manager.credential_issuer.subject.clone()),
             &credential_configuration_id,
+            &credential_issuer_manager.proof_signing_algorithms,
         )
         .await
     {

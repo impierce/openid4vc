@@ -97,7 +97,7 @@ async fn test_implicit_flow() {
             extension: ClientMetadataParameters {
                 vp_formats_supported: VpFormatsSupported {
                     jwt_vc_json: Some(JwtVcJsonParameters {
-                        alg_values: Some(AlgValues::try_new(vec![JwsAlgorithm::EdDSA]).unwrap()),
+                        alg_values: Some(AlgValues::of([JwsAlgorithm::EdDSA]).unwrap()),
                     }),
                     ..Default::default()
                 },

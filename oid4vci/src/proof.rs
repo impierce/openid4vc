@@ -1,5 +1,5 @@
 use crate::credential_issuer::credential_configurations_supported::AlgIdentifier;
-use identity_kit::jose::{JwsAlgorithm, JwsHeader};
+use oid4vc_core::jwt::{JwsAlgorithm, JwsHeader};
 use oid4vc_core::{RFC7519Claims, Subject, builder_fn, jwt};
 use serde::{Deserialize, Serialize};
 use std::sync::Arc;

@@ -156,7 +156,9 @@ mod tests {
 
     /// Verifies `jwt` as a relying party does, with the key its `kid` names.
     async fn verify(jwt: String) -> Result<Value> {
-        Validator::Verifier(Arc::new(KeyValidator::new())).decode(jwt).await
+        Validator::Verifier(Arc::new(KeyValidator::new()))
+            .decode(jwt, JwsAlgorithm::ALL)
+            .await
     }
 
     /// The `kid` of the one key of `did`, as `did:key` names it.

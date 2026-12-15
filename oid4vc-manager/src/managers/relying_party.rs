@@ -1,9 +1,9 @@
 use anyhow::Result;
-use identity_kit::jose::JwsAlgorithm;
 use oid4vc_core::{
     Subject, SubjectSyntaxType,
     authorization_request::{AuthorizationRequest, Object},
     authorization_response::AuthorizationResponse,
+    jwt::JwsAlgorithm,
     openid4vc_extension::{Extension, ResponseHandle},
 };
 use siopv2::RelyingParty;
@@ -13,6 +13,8 @@ use std::sync::Arc;
 pub struct RelyingPartyManager {
     pub relying_party: RelyingParty,
     // TODO: this should be replaced with `client_metadata`
+    /// The algorithms of the relying party: it signs its requests with the first, and takes a response signed with
+    /// any of them.
     pub supported_signing_algorithms: Vec<JwsAlgorithm>,
 }
 
@@ -53,7 +55,9 @@ impl RelyingPartyManager {
     ) -> Result<<E::ResponseHandle as ResponseHandle>::ResponseItem> {
         tracing::debug!("RelyingPartyManager: validating authorization response");
         #[allow(deprecated)]
-        self.relying_party.validate_response(authorization_response).await
+        self.relying_party
+            .validate_response(authorization_response, &self.supported_signing_algorithms)
+            .await
     }
 
     pub fn default_subject_syntax_type(&self) -> &SubjectSyntaxType {

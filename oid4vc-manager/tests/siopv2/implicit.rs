@@ -1,6 +1,6 @@
 use crate::common::{MemoryStorage, Storage, TestSubject, local_http_client};
 use async_trait::async_trait;
-use identity_kit::jose::{Jwk, JwsAlgorithm};
+use identity_kit::jose::{Jwk, JwsAlgorithm, JwsVerifier};
 use oid4vc_core::{
     DidMethod, Sign, Subject, SubjectSyntaxType, Verify,
     authentication::sign::ExternalSign,
@@ -62,6 +62,12 @@ impl Verify for MultiDidMethodSubject {
             _ if kid.contains("did:key") => self.key_subject.public_key(kid).await,
             _ => Err(anyhow::anyhow!("Unsupported DID method.")),
         }
+    }
+
+    // A wrapper forwards the verifier of what it wraps: the default of the trait would put the default verifier in
+    // its place. The two subjects here verify with the same one.
+    fn jws_verifier(&self) -> &dyn JwsVerifier {
+        self.key_subject.jws_verifier()
     }
 }
 
@@ -139,7 +145,7 @@ async fn test_implicit_flow(#[case] did_method: &str) {
             logo_uri: None,
             extension: ClientMetadataParameters {
                 subject_syntax_types_supported: vec![SubjectSyntaxType::Did(DidMethod::from_str(did_method).unwrap())],
-                id_token_signed_response_alg: Some(JwsAlgorithm::EdDSA),
+                id_token_signed_response_alg: Some(JwsAlgorithm::EdDSA.into()),
             },
             other: Default::default(),
         })
@@ -296,7 +302,7 @@ async fn test_request_object_signed_by_another_did_is_refused() {
             logo_uri: None,
             extension: ClientMetadataParameters {
                 subject_syntax_types_supported: vec![SubjectSyntaxType::Did(DidMethod::from_str("did:key").unwrap())],
-                id_token_signed_response_alg: Some(JwsAlgorithm::EdDSA),
+                id_token_signed_response_alg: Some(JwsAlgorithm::EdDSA.into()),
             },
             other: Default::default(),
         })

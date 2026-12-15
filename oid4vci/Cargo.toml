@@ -16,7 +16,10 @@ include = ["/src", "/README.md", "/CHANGELOG.md"]
 all-features = true
 
 [features]
-default = []
+default = ["secp256k1"]
+# RS256 and PS256, ES256K: see the features of the same name of `oid4vc-core`.
+rsa = ["oid4vc-core/rsa"]
+secp256k1 = ["oid4vc-core/secp256k1"]
 utoipa = ["dep:utoipa", "oid4vc-core/utoipa"]
 
 [dependencies]
@@ -25,7 +28,6 @@ anyhow = "1.0"
 chrono.workspace = true
 getset.workspace = true
 http.workspace = true
-identity-kit.workspace = true
 nutype.workspace = true
 pkce = "0.2"
 reqwest.workspace = true

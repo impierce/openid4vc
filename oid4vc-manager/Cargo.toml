@@ -15,6 +15,12 @@ include = ["/src", "/README.md", "/CHANGELOG.md"]
 [package.metadata.docs.rs]
 all-features = true
 
+[features]
+default = ["secp256k1"]
+# RS256 and PS256, ES256K: see the features of the same name of `oid4vc-core`.
+rsa = ["oid4vc-core/rsa", "oid4vci/rsa", "siopv2/rsa"]
+secp256k1 = ["oid4vc-core/secp256k1", "oid4vci/secp256k1", "siopv2/secp256k1"]
+
 [dependencies]
 oid4vc-core.workspace = true
 siopv2.workspace = true

@@ -21,9 +21,9 @@ use crate::proof::{ProofKeyReference, ProofType};
 use crate::proofs::Proofs;
 use crate::{credential_response::CredentialResponse, token_request::TokenRequest, token_response::TokenResponse};
 use anyhow::{Result, anyhow};
-use identity_kit::jose::JwsAlgorithm;
 use oid4vc_core::SubjectSyntaxType;
 use oid4vc_core::authentication::subject::SigningSubject;
+use oid4vc_core::jwt::JwsAlgorithm;
 use oid4vc_core::utils::form_urlencoded::to_form_urlencoded_string;
 use reqwest::Url;
 use reqwest::header::{CONTENT_LENGTH, CONTENT_TYPE, HeaderValue};
@@ -1488,7 +1488,7 @@ pub mod tests {
         let request: serde_json::Value = serde_json::from_slice(&requests[0].body).unwrap();
         let proofs: crate::proofs::Proofs = serde_json::from_value(request["proofs"].clone()).unwrap();
         let (kid, algorithm) = oid4vc_core::jwt::extract_header(&proofs.jwt[0]).unwrap();
-        assert_eq!((kid.as_str(), algorithm), ("did:test:123#key-1", JwsAlgorithm::MlDsa65));
+        assert_eq!((kid.as_str(), algorithm.as_str()), ("did:test:123#key-1", "ML-DSA-65"));
 
         let credential_issuer = CredentialIssuer {
             subject: Arc::new(TestSubject::default()),
@@ -1502,7 +1502,12 @@ pub mod tests {
             authorization_server_metadata: Default::default(),
         };
         let validated = credential_issuer
-            .validate_proofs_for_configuration(proofs, Validator::Subject(subject), "configuration")
+            .validate_proofs_for_configuration(
+                proofs,
+                Validator::Subject(subject),
+                "configuration",
+                &[JwsAlgorithm::MlDsa65],
+            )
             .await
             .unwrap();
         assert_eq!(validated[0].key, ProofKey::Kid("did:test:123#key-1".to_string()));

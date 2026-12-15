@@ -66,9 +66,12 @@ pub trait Extension: Serialize + PartialEq + Sized + std::fmt::Debug + Clone + S
         Err(anyhow::anyhow!("Not implemented."))
     }
 
+    /// Verifies the tokens of `authorization_response` with `validator`. `accepted_algorithms` are the algorithms the
+    /// relying party accepts a token to be signed with; a token signed with another is refused.
     fn decode_authorization_response(
         _validator: Validator,
         _authorization_response: &AuthorizationResponse<Self>,
+        _accepted_algorithms: &[JwsAlgorithm],
     ) -> impl Future<Output = anyhow::Result<<Self::ResponseHandle as ResponseHandle>::ResponseItem>> + Send {
         // Will be overwritten by the extension.
         async { Err(anyhow::anyhow!("Not implemented.")) }

@@ -2,7 +2,7 @@ use crate::{StandardClaimsRequests, StandardClaimsValues};
 use anyhow::Result;
 use async_trait::async_trait;
 use ed25519_dalek::{Signature, Signer, SigningKey};
-use identity_kit::jose::{Jwk, JwsAlgorithm};
+use oid4vc_core::jwt::{Jwk, JwsAlgorithm};
 use oid4vc_core::{Sign, Subject, Verify, authentication::sign::ExternalSign};
 use std::sync::Arc;
 use std::sync::LazyLock;

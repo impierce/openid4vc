@@ -1,6 +1,6 @@
 use crate::storage::Storage;
 use anyhow::Result;
-use oid4vc_core::Subject;
+use oid4vc_core::{Subject, jwt::JwsAlgorithm};
 use oid4vci::credential_offer::CredentialConfigurationIds;
 use oid4vci::{
     credential_issuer::{
@@ -18,6 +18,10 @@ pub struct CredentialIssuerManager<S: Storage> {
     pub subject: Arc<dyn Subject>,
     pub storage: S,
     pub listener: Arc<TcpListener>,
+    /// The algorithms this Credential Issuer takes key proofs in: `EdDSA` and `ES256` unless set otherwise. A proof
+    /// signed with another is refused, whatever the Credential Configuration lists and whatever the subject could
+    /// verify. A Credential Configuration narrows these with its `proof_signing_alg_values_supported`.
+    pub proof_signing_algorithms: Vec<JwsAlgorithm>,
 }
 
 impl<S: Storage> CredentialIssuerManager<S> {
@@ -54,7 +58,14 @@ impl<S: Storage> CredentialIssuerManager<S> {
             subject,
             storage,
             listener: Arc::new(listener),
+            proof_signing_algorithms: vec![JwsAlgorithm::EdDSA, JwsAlgorithm::ES256],
         })
+    }
+
+    /// Sets the algorithms this Credential Issuer takes key proofs in, in place of `EdDSA` and `ES256`.
+    pub fn with_proof_signing_algorithms(mut self, proof_signing_algorithms: Vec<JwsAlgorithm>) -> Self {
+        self.proof_signing_algorithms = proof_signing_algorithms;
+        self
     }
 
     pub fn credential_issuer_url(&self) -> Result<Url> {

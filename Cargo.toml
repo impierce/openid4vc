@@ -32,12 +32,13 @@ identity-kit = { version = "0.7.0", default-features = false }
 is_empty = "0.3"
 monostate = "1.0"
 nutype = { version = "0.8", features = ["serde"] }
-# The workspace crates, with the version `cargo publish` requires next to the path.
-oid4vc-core = { path = "oid4vc-core", version = "0.10.0" }
-oid4vc-manager = { path = "oid4vc-manager", version = "0.11.0" }
-oid4vci = { path = "oid4vci", version = "0.11.0" }
-oid4vp = { path = "oid4vp", version = "0.12.0" }
-siopv2 = { path = "siopv2", version = "0.10.0" }
+# The workspace crates, with the version `cargo publish` requires next to the path. Without their default features:
+# each crate passes its own `secp256k1` and `rsa` on to the crates it builds on, so that turning one off turns it off.
+oid4vc-core = { path = "oid4vc-core", version = "0.10.0", default-features = false }
+oid4vc-manager = { path = "oid4vc-manager", version = "0.11.0", default-features = false }
+oid4vci = { path = "oid4vci", version = "0.11.0", default-features = false }
+oid4vp = { path = "oid4vp", version = "0.12.0", default-features = false }
+siopv2 = { path = "siopv2", version = "0.10.0", default-features = false }
 reqwest = { version = "0.13", default-features = false, features = [
     "json",
     "rustls-no-provider",
@@ -53,6 +54,18 @@ thiserror = "2.0"
 tracing = { version = "0.1", default-features = false, features = ["attributes", "std", "log"] }
 url = { version = "2", features = ["serde"] }
 utoipa = "6.0"
+
+[features]
+# The features of the same name of the crates: see `oid4vc-core`.
+default = ["secp256k1"]
+rsa = ["oid4vc-core/rsa", "oid4vci/rsa", "oid4vp/rsa", "siopv2/rsa", "oid4vc-manager/rsa"]
+secp256k1 = [
+    "oid4vc-core/secp256k1",
+    "oid4vci/secp256k1",
+    "oid4vp/secp256k1",
+    "siopv2/secp256k1",
+    "oid4vc-manager/secp256k1",
+]
 
 [dependencies]
 oid4vc-core.workspace = true

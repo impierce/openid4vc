@@ -1,10 +1,9 @@
 use anyhow::Result;
-use identity_kit::jose::JwsAlgorithm;
 use oid4vc_core::{
     Subject, SubjectSyntaxType,
     authorization_request::{AuthorizationRequest, Object},
     authorization_response::AuthorizationResponse,
-    jwt::JwkSet,
+    jwt::{JwkSet, JwsAlgorithm},
     openid4vc_extension::{Extension, OpenID4VC, ResponseHandle},
 };
 use reqwest::StatusCode;
@@ -31,6 +30,12 @@ impl ProviderManager {
     /// Sends the provider's requests with `client`; see [`Provider::with_http_client`].
     pub fn with_http_client(mut self, client: reqwest::Client) -> Self {
         self.provider = self.provider.with_http_client(client);
+        self
+    }
+
+    /// Takes a Request Object signed with one of `algorithms`; see [`Provider::with_request_object_algorithms`].
+    pub fn with_request_object_algorithms(mut self, algorithms: Vec<JwsAlgorithm>) -> Self {
+        self.provider = self.provider.with_request_object_algorithms(algorithms);
         self
     }
 

@@ -2,10 +2,10 @@ use crate::authorization_request::{AuthorizationRequestBuilder, AuthorizationReq
 use crate::token::vp_token::VpToken;
 use crate::token::vp_token_validator::DecodedVpToken;
 use anyhow::anyhow;
-use identity_kit::jose::JwsAlgorithm;
 use oid4vc_core::Subject;
 use oid4vc_core::SubjectSyntaxType;
 use oid4vc_core::client_metadata::ClientMetadataResource;
+use oid4vc_core::jwt::JwsAlgorithm;
 use oid4vc_core::openid4vc_extension::{OpenID4VC, RequestHandle, ResponseHandle};
 use oid4vc_core::{authorization_response::AuthorizationResponse, openid4vc_extension::Extension};
 use serde::{Deserialize, Serialize};
@@ -91,7 +91,7 @@ impl Extension for OID4VP {
                         .vc_sd_jwt
                         .and_then(|params| params.sd_jwt_alg_values)
                 })
-                .map(|alg_values| alg_values.into_inner())
+                .map(|alg_values| alg_values.algorithms())
                 .ok_or_else(|| anyhow!("No supported algorithms found")),
             ClientMetadataResource::ClientMetadataUri(_) => {
                 anyhow::bail!("The client metadata at `client_metadata_uri` is itself a `client_metadata_uri`")

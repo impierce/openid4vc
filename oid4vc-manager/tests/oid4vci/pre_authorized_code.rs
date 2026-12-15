@@ -371,3 +371,92 @@ async fn test_pre_authorized_code_flow_with_a_credential_issuer_binding_to_jwk()
         CredentialResponseType::Immediate { credentials, .. } if credentials.len() == 1
     ));
 }
+
+/// The response of the Credential Endpoint of `credential_issuer_manager` to a Wallet that signs its key proof with
+/// EdDSA.
+async fn credential_for_an_eddsa_proof(
+    credential_issuer_manager: CredentialIssuerManager<MemoryStorage>,
+) -> anyhow::Result<CredentialResponse> {
+    let mut credential_issuer = Server::<_>::setup(credential_issuer_manager, None)
+        .unwrap()
+        .detached(true);
+    credential_issuer.start_server().await.unwrap();
+
+    let wallet: Wallet = Wallet::new(
+        Arc::new(KeySubject::new().await.unwrap()),
+        vec!["did:key"],
+        vec![JwsAlgorithm::EdDSA],
+    )
+    .unwrap()
+    .with_http_client(local_http_client());
+
+    let credential_offer = credential_issuer.credential_issuer_manager.credential_offer().unwrap();
+    let credential_issuer_url = credential_offer.credential_issuer.url();
+    let authorization_server_metadata = wallet
+        .get_authorization_server_metadata(credential_issuer_url.clone())
+        .await
+        .unwrap();
+    let credential_issuer_metadata = wallet
+        .get_credential_issuer_metadata(credential_issuer_url)
+        .await
+        .unwrap();
+    let token_request = TokenRequest::PreAuthorizedCode {
+        pre_authorized_code: credential_offer
+            .grants
+            .unwrap()
+            .pre_authorized_code
+            .unwrap()
+            .pre_authorized_code,
+        tx_code: Some("493536".to_string()),
+        authorization_details: None,
+    };
+    let token_response = wallet
+        .get_access_token(authorization_server_metadata.token_endpoint.unwrap(), token_request)
+        .await
+        .unwrap();
+
+    let credential_configuration_id = "DriverLicense_JWT".to_string();
+    let credential_configuration =
+        credential_issuer_metadata.credential_configurations_supported[&credential_configuration_id].clone();
+    wallet
+        .get_credential(
+            credential_issuer_metadata,
+            &token_response,
+            None,
+            credential_configuration_id,
+            &credential_configuration,
+            true,
+        )
+        .await
+}
+
+/// The Credential Endpoint takes a key proof signed with one of the algorithms of the Credential Issuer only.
+#[tokio::test]
+async fn the_credential_endpoint_refuses_a_proof_signed_with_an_algorithm_the_issuer_does_not_take() {
+    let credential_issuer_manager =
+        async || CredentialIssuerManager::new(None, MemoryStorage, Arc::new(KeySubject::new().await.unwrap())).unwrap();
+    assert_eq!(
+        credential_issuer_manager().await.proof_signing_algorithms,
+        [JwsAlgorithm::EdDSA, JwsAlgorithm::ES256]
+    );
+
+    for other_algorithms in [vec![JwsAlgorithm::ES256], vec![JwsAlgorithm::MlDsa65], vec![]] {
+        let credential_issuer_manager = credential_issuer_manager()
+            .await
+            .with_proof_signing_algorithms(other_algorithms.clone());
+        assert!(
+            credential_for_an_eddsa_proof(credential_issuer_manager).await.is_err(),
+            "{other_algorithms:?}"
+        );
+    }
+
+    // The control: the same proof for an issuer that takes EdDSA.
+    let credential_issuer_manager = credential_issuer_manager()
+        .await
+        .with_proof_signing_algorithms(vec![JwsAlgorithm::MlDsa65, JwsAlgorithm::EdDSA]);
+    let credential_response = credential_for_an_eddsa_proof(credential_issuer_manager).await.unwrap();
+    assert!(matches!(
+        credential_response.credential,
+        CredentialResponseType::Immediate { credentials, .. } if credentials.len() == 1
+    ));
+}

@@ -12,6 +12,9 @@ pub trait Verify: Send + Sync {
 
     /// What verifies a signature with a key of [`public_key`](Self::public_key): identity-kit's [`DefaultVerifier`]
     /// unless an implementation returns another, for an algorithm that one does not verify or to verify elsewhere.
+    ///
+    /// A type that wraps another `Verify` has to implement this method and forward it. Left to the default, the
+    /// wrapper verifies with [`DefaultVerifier`] whatever the wrapped type verifies with.
     fn jws_verifier(&self) -> &dyn JwsVerifier {
         &DefaultVerifier
     }

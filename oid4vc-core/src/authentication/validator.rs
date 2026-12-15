@@ -1,6 +1,6 @@
 use crate::{Subject, Verify, jwt};
 use anyhow::Result;
-use identity_kit::jose::{Jwk, JwsVerifier};
+use identity_kit::jose::{Jwk, JwsAlgorithm, JwsVerifier};
 use serde::de::DeserializeOwned;
 use std::sync::Arc;
 
@@ -25,10 +25,17 @@ impl Validator {
         }
     }
 
-    pub async fn decode<T: DeserializeOwned>(&self, jwt: String) -> Result<T> {
-        let (kid, algorithm) = jwt::extract_header(&jwt)?;
+    /// Verifies `jwt` with the key its `kid` names and returns its claims. The JWT has to be signed with one of
+    /// `accepted_algorithms`, the algorithms the caller listed, asked for or is configured with: a JWT signed with
+    /// another is refused before its key is looked up. See [`jwt::decode`].
+    pub async fn decode<T: DeserializeOwned>(&self, jwt: String, accepted_algorithms: &[JwsAlgorithm]) -> Result<T> {
+        let header = jwt::decode_header(&jwt)?;
+        header.algorithm_among(accepted_algorithms)?;
+        let kid = header
+            .kid()
+            .ok_or_else(|| anyhow::anyhow!("No key identifier found in the header."))?;
 
-        let public_key = self.public_key(&kid).await?;
-        jwt::decode(&jwt, &public_key, algorithm, self.jws_verifier())
+        let public_key = self.public_key(kid).await?;
+        jwt::decode(&jwt, &public_key, accepted_algorithms, self.jws_verifier())
     }
 }

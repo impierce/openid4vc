@@ -1,13 +1,12 @@
 use crate::{ClaimRequests, StandardClaimsRequests, siopv2::SIOPv2};
 use anyhow::{Result, anyhow};
-use identity_kit::jose::JwsAlgorithm;
 use is_empty::IsEmpty;
 use monostate::MustBe;
 use oid4vc_core::authorization_request::{Object, RedirectOrResponseUri};
 use oid4vc_core::builder_fn;
 use oid4vc_core::{
     RFC7519Claims, SubjectSyntaxType, authorization_request::AuthorizationRequest,
-    client_metadata::ClientMetadataResource, scope::Scope,
+    client_metadata::ClientMetadataResource, jwt::AlgorithmName, scope::Scope,
 };
 use serde::{Deserialize, Serialize};
 use serde_with::skip_serializing_none;
@@ -33,7 +32,9 @@ pub struct ClientMetadataParameters {
     /// Represents the URI scheme identifiers of supported Subject Syntax Types.
     /// As described here: <https://openid.net/specs/openid-connect-self-issued-v2-1_0.html#section-7.5-2.1.1>
     pub subject_syntax_types_supported: Vec<SubjectSyntaxType>,
-    pub id_token_signed_response_alg: Option<JwsAlgorithm>,
+    /// The algorithm the relying party wants the ID Token signed with, by its name as the metadata has it: also a name
+    /// this library does not know.
+    pub id_token_signed_response_alg: Option<AlgorithmName>,
 }
 
 impl AuthorizationRequestParameters {
@@ -151,6 +152,8 @@ mod tests {
 
     #[test]
     fn id_token_signed_response_alg_reads_and_writes_ml_dsa() {
+        use oid4vc_core::jwt::JwsAlgorithm;
+
         // The `alg` values of RFC 9964, Section 3.
         for (name, algorithm) in [
             ("ML-DSA-44", JwsAlgorithm::MlDsa44),
@@ -162,16 +165,36 @@ mod tests {
                 "id_token_signed_response_alg": name
             });
             let client_metadata: ClientMetadataParameters = serde_json::from_value(json.clone()).unwrap();
-            assert_eq!(client_metadata.id_token_signed_response_alg, Some(algorithm));
+            let asked_for = client_metadata.id_token_signed_response_alg.as_ref().unwrap();
+            assert_eq!(asked_for, &AlgorithmName::from(algorithm));
+            assert_eq!(asked_for.algorithm(), Some(algorithm));
+            assert_eq!(serde_json::to_value(&client_metadata).unwrap(), json);
+        }
+    }
+
+    #[test]
+    fn id_token_signed_response_alg_keeps_a_name_the_library_does_not_know() {
+        // What a relying party registered reads and writes back unchanged: the name is acted on only where an
+        // algorithm is chosen.
+        for name in [
+            "RS256", "RS384", "RS512", "PS384", "PS512", "ES512", "HS256", "none", "Ed25519",
+        ] {
+            let json = serde_json::json!({
+                "subject_syntax_types_supported": ["did:test"],
+                "id_token_signed_response_alg": name
+            });
+            let client_metadata: ClientMetadataParameters = serde_json::from_value(json.clone()).unwrap();
+            let asked_for = client_metadata.id_token_signed_response_alg.as_ref().unwrap();
+            assert_eq!(asked_for.as_str(), name);
+            assert_eq!(asked_for.algorithm().is_some(), name == "RS256", "{name}");
             assert_eq!(serde_json::to_value(&client_metadata).unwrap(), json);
         }
 
-        // A shared-secret algorithm is none a relying party can ask for.
-        let with_hs256 = serde_json::json!({
+        let no_name = serde_json::json!({
             "subject_syntax_types_supported": ["did:test"],
-            "id_token_signed_response_alg": "HS256"
+            "id_token_signed_response_alg": ["EdDSA"]
         });
-        assert!(serde_json::from_value::<ClientMetadataParameters>(with_hs256).is_err());
+        assert!(serde_json::from_value::<ClientMetadataParameters>(no_name).is_err());
     }
 
     #[test]
