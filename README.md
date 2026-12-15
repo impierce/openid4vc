@@ -31,13 +31,13 @@ For an easy-to-use library that combines all the above specifications, please ch
 
 - [OID4VC-Manager](oid4vc-manager)
 
-### JWT crypto backend
+### JWT signature algorithms
 
-The crates verify JWTs with [`jsonwebtoken`](https://crates.io/crates/jsonwebtoken) but leave its crypto backend to the application.
-Enable exactly one of its `rust_crypto` and `aws_lc_rs` features, or call `jsonwebtoken::crypto::CryptoProvider::install_default()` at startup; otherwise the first JWT verification panics:
+The crates sign and verify JWTs with the JOSE types of [`identity-kit`](https://crates.io/crates/identity-kit): `EdDSA`, `ES256`, `ES256K` and ML-DSA-44, ML-DSA-65 and ML-DSA-87 ([RFC 9964](https://www.rfc-editor.org/rfc/rfc9964.html)) are verified out of the box.
+To verify `RS256` and `PS256`, for example a Request Object of a verifier with an RSA key, enable identity-kit's `rsa` feature in the application:
 
 ```toml
-jsonwebtoken = { version = "11.1", default-features = false, features = ["rust_crypto"] }
+identity-kit = { version = "0.7", features = ["rsa"] }
 ```
 
 ## Development
