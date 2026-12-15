@@ -90,10 +90,11 @@ impl From<String> for AlgorithmName {
 /// A JWK Set (RFC 7517, Section 5): the keys an entity publishes, such as the `jwks` of its metadata.
 ///
 /// Reading one leaves out the entries that are no key this library can read, such as one without a `kty`, with a
-/// member of the wrong type, or of a known `kty` without the public members of that type: "Implementations SHOULD
-/// ignore JWKs within a JWK Set that use "kty" values that are not understood by them, that are missing required
-/// members, or for which values are out of the supported ranges." An entry of a `kty` the library does not know is
-/// kept as it is; no JWT is verified with it.
+/// member of the wrong type, or of a known `kty` without the public members of that type or with a value that is no
+/// key of it (an `x` that is not base64url, or not of the length of the curve): "Implementations SHOULD ignore JWKs
+/// within a JWK Set that use "kty" values that are not understood by them, that are missing required members, or for
+/// which values are out of the supported ranges." An entry of a `kty` or curve the library does not know is kept as
+/// it is; no JWT is verified with it.
 #[derive(Debug, Clone, Default, PartialEq, Eq, Serialize)]
 pub struct JwkSet {
     pub keys: Vec<Jwk>,
@@ -116,16 +117,76 @@ impl<'de> Deserialize<'de> for JwkSet {
             .keys
             .into_iter()
             .filter_map(|key| serde_json::from_value::<Jwk>(key).ok())
-            .filter(has_required_members)
+            .filter(holds_a_public_key)
             .collect();
         Ok(JwkSet { keys })
     }
 }
 
-/// Whether `key` has the members its `kty` requires (RFC 7518, Section 6; RFC 8037, Section 2; RFC 9964, Section 3):
-/// the ones its thumbprint is made of. A key of a `kty` the library does not know has none it could lack.
-fn has_required_members(key: &Jwk) -> bool {
-    !matches!(key.thumbprint_sha256(), Err(JwkError::MissingMember(_)))
+/// Whether `key` holds a public key of its type, as far as its members tell. No signature is verified to find out.
+///
+/// - It has the members its `kty` requires (RFC 7518, Section 6; RFC 8037, Section 2; RFC 9964, Section 3): the ones
+///   its thumbprint is made of.
+/// - Their values are base64url and in the range of the type: a point of the curve for Ed25519, P-256 and, with the
+///   `secp256k1` feature, secp256k1; 32 bytes for X25519; coordinates of the size of the curve for P-384, and for
+///   secp256k1 without the feature; an RSA modulus of at least 2048 bits with an exponent; an ML-DSA key of the
+///   length of the parameter set its `alg` names.
+///
+/// A key of a `kty` or a curve the library does not know, or an `AKP` key of an algorithm it does not know, has
+/// nothing it could be checked against and is taken as it is.
+fn holds_a_public_key(key: &Jwk) -> bool {
+    if matches!(key.thumbprint_sha256(), Err(JwkError::MissingMember(_))) {
+        return false;
+    }
+    match (key.kty(), key.crv()) {
+        ("OKP", Some("Ed25519")) => key.ed25519_public_bytes().is_ok(),
+        ("OKP", Some("X25519")) => key.x25519_public_bytes().is_ok(),
+        ("EC", Some("P-256")) => key.p256_public_bytes().is_ok(),
+        ("EC", Some("secp256k1")) => holds_a_secp256k1_point(key),
+        ("EC", Some("P-384")) => has_coordinates_of(key, 48),
+        ("RSA", _) => key
+            .rsa_public_components()
+            .is_ok_and(|(modulus, exponent)| has_2048_bits_or_more(&modulus) && !exponent.is_empty()),
+        ("AKP", _) => match key.alg().and_then(|algorithm| algorithm.parse::<JwsAlgorithm>().ok()) {
+            Some(algorithm) => key
+                .pub_key()
+                .and_then(|public_key| URL_SAFE_NO_PAD.decode(public_key).ok())
+                .is_some_and(|public_key| Jwk::from_ml_dsa_public(algorithm, &public_key).is_ok()),
+            None => true,
+        },
+        _ => true,
+    }
+}
+
+#[cfg(feature = "secp256k1")]
+fn holds_a_secp256k1_point(key: &Jwk) -> bool {
+    key.secp256k1_public_bytes().is_ok()
+}
+
+/// Without the `secp256k1` feature the curve is not in the build: the coordinates are of its size, no more is known.
+#[cfg(not(feature = "secp256k1"))]
+fn holds_a_secp256k1_point(key: &Jwk) -> bool {
+    has_coordinates_of(key, 32)
+}
+
+/// Whether `x` and `y` of `key` are base64url of `size` bytes each: "the full size of a coordinate for the curve"
+/// (RFC 7518, Section 6.2.1.2).
+fn has_coordinates_of(key: &Jwk, size: usize) -> bool {
+    [key.x(), key.y()].into_iter().all(|coordinate| {
+        coordinate
+            .and_then(|coordinate| URL_SAFE_NO_PAD.decode(coordinate).ok())
+            .is_some_and(|coordinate| coordinate.len() == size)
+    })
+}
+
+/// Whether the big-endian `modulus` of an RSA key, leading zero bytes aside, has 2048 bits or more: "A key of size
+/// 2048 bits or larger MUST be used" (RFC 7518, Sections 3.3 and 3.5).
+fn has_2048_bits_or_more(modulus: &[u8]) -> bool {
+    let leading_zeros = modulus.iter().take_while(|byte| **byte == 0).count();
+    match &modulus[leading_zeros..] {
+        [most_significant, rest @ ..] => rest.len() > 255 || (rest.len() == 255 && *most_significant >= 0x80),
+        [] => false,
+    }
 }
 
 /// The `alg` values of RFC 7518, Section 3.2: a MAC with a secret both sides hold. No JWT of these protocols is
@@ -279,9 +340,9 @@ where
 {
     let header = decode_header(jwt)?;
     let algorithm = header.algorithm_among(accepted_algorithms)?;
-    // A key of another type or curve is refused as such, by `verify`.
+    ensure_key_of(algorithm, public_key)?;
     ensure!(
-        !is_key_of(algorithm, public_key) || is_for_verifying(algorithm, public_key),
+        is_for_verifying(algorithm, public_key),
         "The key is not for verifying signatures of {algorithm} (`use`, `key_ops`, `alg`)."
     );
     verify(jwt, &header, public_key, algorithm, verifier)
@@ -314,6 +375,8 @@ where
     T: DeserializeOwned,
 {
     let header = decode_header(jwt)?;
+    let algorithm = header.algorithm_among(accepted_algorithms)?;
+    ensure!(JWK_ALGORITHMS.contains(&algorithm), "Unsupported algorithm {algorithm}");
     ensure!(
         !header.has("kid"),
         "A JWT that names its key by `jwk` must not have a `kid`."
@@ -321,8 +384,6 @@ where
     let Some(Value::Object(jwk)) = header.get("jwk") else {
         bail!("No `jwk` found in the header.");
     };
-    let algorithm = header.algorithm_among(accepted_algorithms)?;
-    ensure!(JWK_ALGORITHMS.contains(&algorithm), "Unsupported algorithm {algorithm}");
 
     // The key is handed back to the caller, who binds a credential to it: never one with its private part.
     ensure!(
@@ -344,12 +405,15 @@ where
 ///
 /// - The JWT has to be signed with one of `accepted_algorithms`: the algorithms the caller listed, asked for or is
 ///   configured with. A JWT signed with another is refused, whatever keys the set holds.
-/// - Only a key that fits is used: one with the members its type requires, of the type and curve the header's
-///   algorithm signs with, for signatures (`use`
-///   absent or `sig`, `key_ops` absent or with `verify`), and for that algorithm (`alg` absent or the same; an `AKP`
-///   key always names its algorithm).
-/// - A JWT signed with a shared secret (`HS256` and the like) or with a critical extension (`crit`) is refused. Keys
-///   in the header (`jwk`, `x5c`, `jku`, `x5u`) are not looked at.
+/// - Only a key that fits is used: one of the type and curve the header's algorithm signs with, for signatures (`use`
+///   absent or `sig`, `key_ops` absent or with `verify`), for that algorithm (`alg` absent or the same; an `AKP` key
+///   always names its algorithm), and with the public key of its type in its members: an entry without them, or with
+///   an `x` that is not base64url or not of the length of the curve, fits no JWT. No signature is verified to choose
+///   between keys: more than one that fits is an error.
+/// - A JWT signed with a shared secret (`HS256` and the like) or with a critical extension (`crit`) is refused.
+/// - The JWT is never verified with a key its header carries or points to (`jwk`, `x5c`, `jku`, `x5u`), and nothing is
+///   fetched. A header with such a member is read all the same: one with a `jwk` that is no JWK is refused as
+///   malformed.
 /// - `verifier` checks the signature: [`DefaultVerifier`] for EdDSA, ES256 and ML-DSA-44, -65 and -87, for ES256K
 ///   with the `secp256k1` feature (on by default) and for RS256 and PS256 with the `rsa` feature (off by default).
 ///
@@ -374,7 +438,7 @@ where
 
     let mut fitting = jwks.keys.iter().filter(|key| {
         let named = header.kid().is_none_or(|kid| key.kid() == Some(kid));
-        named && has_required_members(key) && is_key_of(algorithm, key) && is_for_verifying(algorithm, key)
+        named && is_key_of(algorithm, key) && is_for_verifying(algorithm, key) && holds_a_public_key(key)
     });
     let key = match (fitting.next(), fitting.next()) {
         (Some(key), None) => key,
@@ -389,6 +453,11 @@ where
 /// `alg` names (RFC 9964, Section 3).
 fn is_key_of(algorithm: JwsAlgorithm, key: &Jwk) -> bool {
     (key.kty(), key.crv()) == algorithm.jwk_type() && (key.kty() != "AKP" || key.alg() == Some(algorithm.as_str()))
+}
+
+fn ensure_key_of(algorithm: JwsAlgorithm, key: &Jwk) -> Result<()> {
+    ensure!(is_key_of(algorithm, key), "The key is not one {algorithm} signs with.");
+    Ok(())
 }
 
 /// Whether `key` allows verifying signatures of `algorithm`: for signatures (`use` absent or `sig`, `key_ops` absent
@@ -428,7 +497,7 @@ where
     T: DeserializeOwned,
 {
     ensure_no_crit(header)?;
-    ensure!(is_key_of(algorithm, key), "The key is not one {algorithm} signs with.");
+    ensure_key_of(algorithm, key)?;
     let jws = CompactJws::decode(jwt)?;
     ensure!(
         jws.alg() == algorithm,
