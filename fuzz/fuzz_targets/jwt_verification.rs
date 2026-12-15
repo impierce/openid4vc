@@ -1,13 +1,14 @@
 //! A JWK Set (RFC 7517, Section 5) and a compact JWT verified with its keys: the input is the JWK
-//! Set, or one JWK, on its first line and the JWT on the rest. Nothing panics. A JWK Set that
-//! parses holds the entries that are keys and skips the others, and what it serializes to parses to
-//! the same set; `find` returns a key with the `kid` asked for. A JWT that is verified, with the set
-//! or with one of its keys, has a header that reads, with an algorithm that was accepted and no
-//! `crit`, a payload that is a JSON object, and is refused when its algorithm is not accepted.
+//! Set, or one JWK, on its first line and the JWT on the rest. One JWK is read as the set with that
+//! entry, so both forms are read by the rules of a set. Nothing panics. A JWK Set that parses holds
+//! the entries that are keys and skips the others, and what it serializes to parses to the same
+//! set; `find` returns a key with the `kid` asked for. A JWT that is verified, with the set or with
+//! one of its keys, has a header that reads, with an algorithm that was accepted and no `crit`, a
+//! payload that is a JSON object, and is refused when its algorithm is not accepted.
 #![no_main]
 
 use libfuzzer_sys::fuzz_target;
-use oid4vc_core::jwt::{DefaultVerifier, Jwk, JwkSet, JwsAlgorithm, decode, decode_header, decode_with_jwks};
+use oid4vc_core::jwt::{DefaultVerifier, JwkSet, JwsAlgorithm, decode, decode_header, decode_with_jwks};
 use serde_json::{Map, Value};
 
 type Claims = Map<String, Value>;
@@ -27,12 +28,10 @@ fuzz_target!(|data: &[u8]| {
     };
     let (keys, jwt) = input.split_once('\n').unwrap_or((input, ""));
 
-    let jwks = match serde_json::from_str::<JwkSet>(keys) {
-        Ok(jwks) => jwks,
-        Err(_) => match serde_json::from_str::<Jwk>(keys) {
-            Ok(key) => JwkSet { keys: vec![key] },
-            Err(_) => return,
-        },
+    let Ok(jwks) = serde_json::from_str::<JwkSet>(keys)
+        .or_else(|_| serde_json::from_str::<JwkSet>(&format!(r#"{{"keys":[{keys}]}}"#)))
+    else {
+        return;
     };
     let serialized = serde_json::to_string(&jwks).expect("a JWK Set serializes");
     let again: JwkSet = serde_json::from_str(&serialized).expect("a serialized JWK Set parses");
