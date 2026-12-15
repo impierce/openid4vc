@@ -38,6 +38,7 @@ before opening one:
 cargo fmt --all --check
 cargo clippy --workspace --all-targets --all-features --locked -- -D warnings
 cargo test --workspace --all-features --locked
+cargo test -p oid4vc-core --no-default-features --features test-utils --locked   # what is not verified without `rsa` and `secp256k1`
 RUSTDOCFLAGS="-D warnings" cargo doc --no-deps --workspace --all-features --locked
 cargo hack check --workspace --each-feature --locked   # feature-gated code builds with and without its feature
 cargo deny check                                       # advisories, licenses, bans, sources (deny.toml)
