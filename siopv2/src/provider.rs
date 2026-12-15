@@ -60,9 +60,10 @@ impl Provider {
     /// TODO: Add more validation rules.
     /// Takes a String and parses the [`AuthorizationRequest<Object>`] from the `request` parameter of the
     /// [`AuthorizationRequest<ByValue>`] or from the `request_uri` parameter of the [`AuthorizationRequest<ByReference>`].
-    /// Only a request without either is parsed from its parameters in the open. Parameters repeated outside a Request
-    /// Object are ignored: "the Authorization Server MUST only use the parameters in the Request Object even if the same
-    /// parameter is provided in the query parameter" ([RFC 9101, Section 5](https://www.rfc-editor.org/rfc/rfc9101.html#section-5)).
+    /// Only a request without either parameter is parsed from its parameters in the open; a request with a malformed
+    /// one is refused. Parameters repeated outside a Request Object are ignored: "The authorization server MUST only
+    /// use the parameters in the Request Object, even if the same parameter is provided in the query parameter"
+    /// ([RFC 9101, Section 6.3](https://www.rfc-editor.org/rfc/rfc9101.html#section-6.3)).
     ///
     /// A Request Object is verified with the key its `kid` names. When the Client Identifier is a DID, that key has to
     /// be one of that DID. A request with its parameters in the open is not signed at all, and a Client Identifier
@@ -859,7 +860,7 @@ mod tests {
 
         let authorization_request = provider().validate_request(request).await.unwrap();
 
-        // RFC 9101, Section 5: "only use the parameters in the Request Object".
+        // RFC 9101, Section 6.3: "only use the parameters in the Request Object".
         assert_eq!(
             authorization_request.body.uri.uri().as_str(),
             "https://verifier.example/cb"
