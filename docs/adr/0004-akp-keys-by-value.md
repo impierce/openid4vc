@@ -68,3 +68,7 @@ key without an identifier, and RFC 9964 defines the JWK of an ML-DSA key: key ty
 - Breaking: the type of `jwt::JWK_ALGORITHMS` is `[JwsAlgorithm; 5]`, where it was
   `[JwsAlgorithm; 2]`. `jwt::public_jwk`, `jwt::encode_with_jwk` and `jwt::decode_with_jwk` take
   ML-DSA where they returned an error.
+- `Wallet::get_credential` can send another algorithm for a `jwk` proof than before: a Wallet whose
+  first algorithm is ML-DSA, facing a Credential Issuer that lists it or lists no proof types, signs
+  its proof with ML-DSA where it signed with `EdDSA` or `ES256`. A Credential Issuer that lists no
+  proof types and takes only `EdDSA` and `ES256` refuses that proof.

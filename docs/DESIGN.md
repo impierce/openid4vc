@@ -171,16 +171,15 @@ helpers that serialize nested objects as JSON strings the way the specs expect.
 Objects, ID Tokens and key proofs. `decode` verifies with a key the caller resolved, `decode_with_jwk`
 with the key in the `jwk` header (`EdDSA`, `ES256` and ML-DSA, whose key is an `AKP` key of the
 header's algorithm, [ADR 0004](adr/0004-akp-keys-by-value.md)), `decode_with_jwks` with the key of a
-JWK Set
-(`JwkSet`) that fits the header. All three take the algorithms the caller accepts and the
+JWK Set (`JwkSet`) that fits the header. All three take the algorithms the caller accepts and the
 `JwsVerifier` to verify with, and check in this order:
 
 1. The header reads: an `alg` that is a string, no member name twice, members of the right JSON type.
 2. The algorithm is one the caller accepts. There is no default: the relying party passes the
    algorithms it asked for, the provider those it takes Request Objects in, the credential issuer
    those it takes key proofs in. Shared-secret algorithms (`HS256`, `HS384`, `HS512`) and names that
-   are no algorithm are refused here. `decode_with_jwk` also refuses every algorithm but `EdDSA` and
-   `ES256`.
+   are no algorithm are refused here. `decode_with_jwk` also refuses every algorithm but those of
+   `jwt::JWK_ALGORITHMS` (`EdDSA`, `ES256`, ML-DSA-44, ML-DSA-65, ML-DSA-87).
 3. The key fits. Its type and curve are the algorithm's, and an `AKP` key names the algorithm. What
    else is checked depends on where the key comes from:
    - `decode`: the `use`, `key_ops` and `alg` of the key allow verifying with it.
