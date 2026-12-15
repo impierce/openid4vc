@@ -322,10 +322,14 @@ fn ensure_signed_by_client(request_object: &str, client_id: &str) -> Result<()> 
     Ok(())
 }
 
-/// Whether the request carries a Request Object, by value (`request`) or by reference (`request_uri`).
+/// Whether the request has a `request` or `request_uri` parameter, whatever its value: a malformed one, such as a
+/// `request_uri` that is not a URL, is refused on the Request Object path instead of leaving the request to its
+/// parameters in the open.
 fn has_request_object(authorization_request: &str) -> bool {
-    AuthorizationRequest::<ByValue>::from_str(authorization_request).is_ok()
-        || AuthorizationRequest::<ByReference>::from_str(authorization_request).is_ok()
+    url::Url::parse(authorization_request).is_ok_and(|url| {
+        url.query_pairs()
+            .any(|(parameter, _)| parameter == "request" || parameter == "request_uri")
+    })
 }
 
 /// Refuses an `openid_federation:` Client Identifier on a path that authenticates no client by its Trust Chain: anyone
@@ -835,12 +839,12 @@ mod tests {
 
     const OPEN_CLIENT_ID: &str = "https://verifier.example";
 
-    /// The Request Object followed by parameters repeated outside it, with another `redirect_uri` and `nonce`.
-    fn with_parameters_repeated_outside(request_object: &str) -> String {
+    /// The request followed by the parameters of a request in the open, with another `redirect_uri` and `nonce` than
+    /// the Request Object of [`signed_request_object`] and a `state` it does not have.
+    fn with_parameters_repeated_outside(request: &str) -> String {
         format!(
-            "{}&scope=openid&response_type=id_token&redirect_uri={}&response_mode=direct_post\
-             &client_metadata={}&nonce=open",
-            by_value(OPEN_CLIENT_ID, request_object),
+            "{request}&scope=openid&response_type=id_token&redirect_uri={}&response_mode=direct_post\
+             &client_metadata={}&nonce=open&state=open",
             encoded("https://attacker.example/cb"),
             encoded(r#"{"subject_syntax_types_supported":["did:test"]}"#)
         )
@@ -850,7 +854,7 @@ mod tests {
     async fn parameters_repeated_outside_a_request_object_are_ignored() {
         let (request_object, _) =
             signed_request_object(OPEN_CLIENT_ID, "oauth-authz-req+jwt", serde_json::json!({})).await;
-        let request = with_parameters_repeated_outside(&request_object);
+        let request = with_parameters_repeated_outside(&by_value(OPEN_CLIENT_ID, &request_object));
         assert!(request.parse::<AuthorizationRequest<Object>>().is_ok());
 
         let authorization_request = provider().validate_request(request).await.unwrap();
@@ -878,10 +882,27 @@ mod tests {
         let forged = format!("{forged}.{signature}");
 
         let error = provider()
-            .validate_request(with_parameters_repeated_outside(&forged))
+            .validate_request(with_parameters_repeated_outside(&by_value(OPEN_CLIENT_ID, &forged)))
             .await
             .unwrap_err();
         assert!(format!("{error:#}").contains("InvalidSignature"), "{error:#}");
+    }
+
+    #[tokio::test]
+    async fn a_malformed_request_object_parameter_is_refused_with_parameters_in_the_open() {
+        let open = with_parameters_repeated_outside(&format!("openid://?client_id={}", encoded(OPEN_CLIENT_ID)));
+        // Neither a JWT nor a URL; the query parser turns JSON values into objects and arrays.
+        for parameter in [
+            "request_uri=not-a-url",
+            "request_uri=%2Frelative",
+            "request=%7B%22a%22%3A1%7D",
+            "request=%5B1%5D",
+        ] {
+            let request = format!("{open}&{parameter}");
+            assert!(request.parse::<AuthorizationRequest<Object>>().is_ok(), "{parameter}");
+
+            assert!(provider().validate_request(request).await.is_err(), "{parameter}");
+        }
     }
 
     /// The futures can be awaited where a `Send` future is needed, as in a wallet's reducers.
