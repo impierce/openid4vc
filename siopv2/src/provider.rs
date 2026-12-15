@@ -866,6 +866,43 @@ mod tests {
             "https://verifier.example/cb"
         );
         assert_eq!(authorization_request.body.extension["nonce"], "n-0S6_WzA2Mj");
+        assert_eq!(authorization_request.body.state, None);
+    }
+
+    #[tokio::test]
+    async fn parameters_repeated_outside_a_request_object_by_reference_are_ignored() {
+        use wiremock::{
+            Mock, MockServer, ResponseTemplate,
+            matchers::{method, path},
+        };
+        let (request_object, _) =
+            signed_request_object(OPEN_CLIENT_ID, "oauth-authz-req+jwt", serde_json::json!({})).await;
+        let mock_server = MockServer::start().await;
+        Mock::given(method("GET"))
+            .and(path("/request"))
+            .respond_with(ResponseTemplate::new(200).set_body_string(request_object))
+            .expect(1)
+            .mount(&mock_server)
+            .await;
+        let request = with_parameters_repeated_outside(&format!(
+            "openid://?client_id={}&request_uri={}",
+            encoded(OPEN_CLIENT_ID),
+            encoded(&format!("{}/request", mock_server.uri()))
+        ));
+        assert!(request.parse::<AuthorizationRequest<Object>>().is_ok());
+
+        let authorization_request = provider()
+            .with_http_client(reqwest::Client::new())
+            .validate_request(request)
+            .await
+            .unwrap();
+
+        assert_eq!(
+            authorization_request.body.uri.uri().as_str(),
+            "https://verifier.example/cb"
+        );
+        assert_eq!(authorization_request.body.extension["nonce"], "n-0S6_WzA2Mj");
+        assert_eq!(authorization_request.body.state, None);
     }
 
     #[tokio::test]
