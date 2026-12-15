@@ -81,7 +81,8 @@ impl CredentialIssuer {
     /// - it names its key in one of `kid`, `jwk` and `x5c` only. A header that is there with the value `null` counts;
     /// - it is signed with one of `accepted_algorithms`, the algorithms this Credential Issuer takes key proofs in,
     ///   that the Credential Configuration also lists for `jwt` proofs (`proof_signing_alg_values_supported`). For a
-    ///   configuration that lists none, `accepted_algorithms` alone decide;
+    ///   configuration without `jwt` in its `proof_types_supported`, `accepted_algorithms` alone decide. One that
+    ///   has `jwt` there with an empty `proof_signing_alg_values_supported` takes no key proof;
     /// - it has an `iat`;
     /// - its `aud` is this Credential Issuer's identifier. The two are compared as URLs, as the identifier in the
     ///   metadata is one: `https://issuer.example` and `https://issuer.example/` are the same.
@@ -717,6 +718,38 @@ mod tests {
                 error.to_string(),
                 "The Credential Configuration `Any` takes no key proof signed with EdDSA"
             );
+        }
+    }
+
+    #[tokio::test]
+    async fn a_configuration_with_an_empty_list_of_algorithms_for_jwt_proofs_takes_no_proof() {
+        let accepted = [JwsAlgorithm::EdDSA, JwsAlgorithm::ES256];
+        let subject = wallet(JwsAlgorithm::EdDSA).await;
+
+        for proofs in [
+            kid_proof(&subject, "", CLAIMS).await,
+            jwk_proof(&subject, serde_json::json!({}), "").await,
+        ] {
+            // `"proof_types_supported": { "jwt": { "proof_signing_alg_values_supported": [] } }`
+            let error = credential_issuer_listing(Some(&[]))
+                .validate_proofs_for_configuration(
+                    proofs.clone(),
+                    Validator::Subject(subject.clone()),
+                    "Any",
+                    &accepted,
+                )
+                .await
+                .unwrap_err();
+            assert_eq!(
+                error.to_string(),
+                "The Credential Configuration `Any` takes no key proof signed with EdDSA"
+            );
+
+            // The control: without `jwt` in `proof_types_supported`, the algorithms the issuer accepts decide.
+            let validated = credential_issuer_listing(None)
+                .validate_proofs_for_configuration(proofs, Validator::Subject(subject.clone()), "Any", &accepted)
+                .await;
+            assert!(validated.is_ok());
         }
     }
 
