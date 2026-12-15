@@ -1,5 +1,7 @@
 use crate::common::{get_jwt_claims, local_http_client, memory_storage::MemoryStorage};
 use identity_kit::jose::JwsAlgorithm;
+use oid4vc_core::test_utils::KeyStoreSubject;
+use oid4vc_manager::storage::Storage;
 use oid4vc_manager::{
     managers::credential_issuer::CredentialIssuerManager, methods::key_method::KeySubject,
     servers::credential_issuer::Server,
@@ -7,9 +9,11 @@ use oid4vc_manager::{
 use oid4vci::credential_offer::CredentialConfigurationIds;
 use oid4vci::{
     Wallet,
+    credential_issuer::credential_configurations_supported::AlgIdentifier,
     credential_offer::{CredentialOffer, CredentialOfferParameters, Grants},
     credential_response::{CredentialResponse, CredentialResponseType},
     notification_request::NotificationEvent,
+    proof::ProofType,
     token_request::TokenRequest,
 };
 use std::sync::Arc;
@@ -372,23 +376,28 @@ async fn test_pre_authorized_code_flow_with_a_credential_issuer_binding_to_jwk()
     ));
 }
 
-/// The response of the Credential Endpoint of `credential_issuer_manager` to a Wallet that signs its key proof with
-/// EdDSA.
-async fn credential_for_an_eddsa_proof(
+/// Where a Wallet takes the Credential Configuration it signs its key proof for.
+#[derive(Clone, Copy)]
+enum ConfigurationFrom {
+    /// The metadata the Credential Issuer serves, as a Wallet does.
+    Metadata,
+    /// The storage of the Credential Issuer, with EdDSA and ES256 among its algorithms whatever the metadata lists:
+    /// a proof in either reaches the Credential Endpoint.
+    Storage,
+}
+
+/// The response of the Credential Endpoint of `credential_issuer_manager` to `wallet`, which asks for a
+/// `DriverLicense_JWT` through the pre-authorized code flow.
+async fn credential_response(
     credential_issuer_manager: CredentialIssuerManager<MemoryStorage>,
+    wallet: Wallet,
+    configuration_from: ConfigurationFrom,
 ) -> anyhow::Result<CredentialResponse> {
     let mut credential_issuer = Server::<_>::setup(credential_issuer_manager, None)
         .unwrap()
         .detached(true);
     credential_issuer.start_server().await.unwrap();
-
-    let wallet: Wallet = Wallet::new(
-        Arc::new(KeySubject::new().await.unwrap()),
-        vec!["did:key"],
-        vec![JwsAlgorithm::EdDSA],
-    )
-    .unwrap()
-    .with_http_client(local_http_client());
+    let wallet = wallet.with_http_client(local_http_client());
 
     let credential_offer = credential_issuer.credential_issuer_manager.credential_offer().unwrap();
     let credential_issuer_url = credential_offer.credential_issuer.url();
@@ -416,8 +425,14 @@ async fn credential_for_an_eddsa_proof(
         .unwrap();
 
     let credential_configuration_id = "DriverLicense_JWT".to_string();
-    let credential_configuration =
+    let mut credential_configuration =
         credential_issuer_metadata.credential_configurations_supported[&credential_configuration_id].clone();
+    if let ConfigurationFrom::Storage = configuration_from {
+        credential_configuration.proof_types_supported = MemoryStorage.get_credential_configurations_supported()
+            [&credential_configuration_id]
+            .proof_types_supported
+            .clone();
+    }
     wallet
         .get_credential(
             credential_issuer_metadata,
@@ -428,6 +443,184 @@ async fn credential_for_an_eddsa_proof(
             true,
         )
         .await
+}
+
+/// The response of the Credential Endpoint of `credential_issuer_manager` to a Wallet that signs its key proof with
+/// EdDSA, whatever the metadata of the issuer lists.
+async fn credential_for_an_eddsa_proof(
+    credential_issuer_manager: CredentialIssuerManager<MemoryStorage>,
+) -> anyhow::Result<CredentialResponse> {
+    let wallet: Wallet = Wallet::new(
+        Arc::new(KeySubject::new().await.unwrap()),
+        vec!["did:key"],
+        vec![JwsAlgorithm::EdDSA],
+    )
+    .unwrap();
+    credential_response(credential_issuer_manager, wallet, ConfigurationFrom::Storage).await
+}
+
+/// A Wallet that prefers an algorithm the Credential Issuer does not take, and has another the issuer takes, signs
+/// its key proof with the one the metadata lists and is issued the credential.
+#[tokio::test]
+async fn a_wallet_signs_its_proof_with_an_algorithm_the_metadata_lists_and_is_issued_the_credential() {
+    // The issuer binds to a JWK, so the proof names the Wallet's ES256 key by `jwk`.
+    let credential_issuer_manager = async |proof_signing_algorithms: Option<Vec<JwsAlgorithm>>| {
+        let mut credential_issuer_manager =
+            CredentialIssuerManager::new(None, MemoryStorage, Arc::new(KeySubject::new().await.unwrap())).unwrap();
+        if let Some(proof_signing_algorithms) = proof_signing_algorithms {
+            credential_issuer_manager =
+                credential_issuer_manager.with_proof_signing_algorithms(proof_signing_algorithms);
+        }
+        for credential_configuration in credential_issuer_manager
+            .credential_issuer
+            .metadata
+            .credential_configurations_supported
+            .values_mut()
+        {
+            credential_configuration.cryptographic_binding_methods_supported = vec!["jwk".to_string()];
+        }
+        credential_issuer_manager
+    };
+    // A Wallet with an ES256 key that prefers EdDSA: its subject signs with ES256 only.
+    let wallet = async || -> Wallet {
+        let subject = KeyStoreSubject::new("did:test:wallet", "key-1", JwsAlgorithm::ES256)
+            .await
+            .unwrap();
+        Wallet::new(
+            Arc::new(subject),
+            vec!["did:test"],
+            vec![JwsAlgorithm::EdDSA, JwsAlgorithm::ES256],
+        )
+        .unwrap()
+    };
+
+    let credential_response = credential_response(
+        credential_issuer_manager(Some(vec![JwsAlgorithm::ES256])).await,
+        wallet().await,
+        ConfigurationFrom::Metadata,
+    )
+    .await
+    .unwrap();
+    assert!(matches!(
+        credential_response.credential,
+        CredentialResponseType::Immediate { credentials, .. } if credentials.len() == 1
+    ));
+
+    // The control: from the metadata of an issuer that takes EdDSA too, this Wallet picks EdDSA, which its key does
+    // not sign with.
+    let error = credential_response_error(credential_issuer_manager(None).await, wallet().await).await;
+    assert!(error.contains("The key is not a key EdDSA signs with"), "{error}");
+}
+
+/// The error a Wallet that takes its Credential Configuration from the metadata ends with.
+async fn credential_response_error(
+    credential_issuer_manager: CredentialIssuerManager<MemoryStorage>,
+    wallet: Wallet,
+) -> String {
+    let error = credential_response(credential_issuer_manager, wallet, ConfigurationFrom::Metadata)
+        .await
+        .unwrap_err();
+    format!("{error:#}")
+}
+
+/// The algorithms the metadata of `credential_issuer_manager` lists for `jwt` key proofs, by Credential
+/// Configuration.
+fn advertised_proof_algorithms(
+    credential_issuer_manager: &CredentialIssuerManager<MemoryStorage>,
+) -> Vec<(String, Vec<AlgIdentifier>)> {
+    let mut advertised: Vec<_> = credential_issuer_manager
+        .credential_issuer
+        .metadata
+        .credential_configurations_supported
+        .iter()
+        .map(|(id, configuration)| {
+            let listed = &configuration.proof_types_supported[&ProofType::Jwt];
+            (id.clone(), listed.proof_signing_alg_values_supported.clone())
+        })
+        .collect();
+    advertised.sort_by(|(left, _), (right, _)| left.cmp(right));
+    advertised
+}
+
+/// The metadata lists, for each Credential Configuration, the key proof algorithms the Credential Endpoint accepts:
+/// the ones of the configuration that the issuer takes.
+#[tokio::test]
+async fn the_metadata_lists_the_proof_algorithms_the_issuer_takes() {
+    let credential_issuer_manager =
+        async || CredentialIssuerManager::new(None, MemoryStorage, Arc::new(KeySubject::new().await.unwrap())).unwrap();
+    let listed = |algorithms: &[&str]| {
+        let algorithms: Vec<_> = algorithms
+            .iter()
+            .map(|name| AlgIdentifier::String(name.to_string()))
+            .collect();
+        vec![
+            ("DriverLicense_JWT".to_string(), algorithms.clone()),
+            ("UniversityDegree_JWT".to_string(), algorithms),
+        ]
+    };
+
+    // Both configurations of the storage list `EdDSA` and `ES256`, the algorithms an issuer takes unless told
+    // otherwise.
+    let by_default = credential_issuer_manager().await;
+    assert_eq!(advertised_proof_algorithms(&by_default), listed(&["EdDSA", "ES256"]));
+
+    for (taken, advertised) in [
+        (vec![JwsAlgorithm::ES256], vec!["ES256"]),
+        // In the order of the configuration, not of the issuer.
+        (vec![JwsAlgorithm::ES256, JwsAlgorithm::EdDSA], vec!["EdDSA", "ES256"]),
+        // An algorithm the configuration does not list is not added to it.
+        (vec![JwsAlgorithm::MlDsa65, JwsAlgorithm::EdDSA], vec!["EdDSA"]),
+        (vec![JwsAlgorithm::MlDsa65], vec![]),
+        (vec![], vec![]),
+    ] {
+        let narrowed = credential_issuer_manager()
+            .await
+            .with_proof_signing_algorithms(taken.clone());
+        assert_eq!(advertised_proof_algorithms(&narrowed), listed(&advertised), "{taken:?}");
+        assert_eq!(narrowed.proof_signing_algorithms, taken);
+
+        // Set again, the list is taken from the storage again, not from what was narrowed before.
+        let widened = narrowed.with_proof_signing_algorithms(vec![JwsAlgorithm::EdDSA, JwsAlgorithm::ES256]);
+        assert_eq!(
+            advertised_proof_algorithms(&widened),
+            listed(&["EdDSA", "ES256"]),
+            "{taken:?}"
+        );
+    }
+
+    // What the Credential Issuer Metadata endpoint serves is that list.
+    let mut credential_issuer = Server::<_>::setup(
+        credential_issuer_manager()
+            .await
+            .with_proof_signing_algorithms(vec![JwsAlgorithm::ES256]),
+        None,
+    )
+    .unwrap()
+    .detached(true);
+    credential_issuer.start_server().await.unwrap();
+    let wallet: Wallet = Wallet::new(
+        Arc::new(KeySubject::new().await.unwrap()),
+        vec!["did:key"],
+        vec![JwsAlgorithm::EdDSA],
+    )
+    .unwrap()
+    .with_http_client(local_http_client());
+    let credential_issuer_url = credential_issuer
+        .credential_issuer_manager
+        .credential_offer()
+        .unwrap()
+        .credential_issuer
+        .url();
+    let served = wallet
+        .get_credential_issuer_metadata(credential_issuer_url)
+        .await
+        .unwrap();
+    for configuration in served.credential_configurations_supported.values() {
+        assert_eq!(
+            configuration.proof_types_supported[&ProofType::Jwt].proof_signing_alg_values_supported,
+            [AlgIdentifier::String("ES256".to_string())]
+        );
+    }
 }
 
 /// The Credential Endpoint takes a key proof signed with one of the algorithms of the Credential Issuer only.

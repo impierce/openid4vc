@@ -14,7 +14,8 @@ async-trait = "0.1"
 futures = "0.3"
 identity-kit = { version = "0.7.0", default-features = false, features = ["did-key", "vc"] }
 libfuzzer-sys = "0.4"
-oid4vc-core = { path = "../oid4vc-core" }
+# `rsa`: the RS256 seed of `jwt_verification` gets past the signature check.
+oid4vc-core = { path = "../oid4vc-core", features = ["rsa"] }
 oid4vci = { path = "../oid4vci" }
 oid4vp = { path = "../oid4vp" }
 siopv2 = { path = "../siopv2" }

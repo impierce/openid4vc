@@ -221,6 +221,38 @@ mod tests {
         );
     }
 
+    #[tokio::test]
+    async fn an_id_token_signed_response_alg_the_library_does_not_know_names_no_algorithm() {
+        let parameters = |client_metadata: serde_json::Value| -> AuthorizationRequestParameters {
+            serde_json::from_value(json!({
+                "response_type": "id_token",
+                "scope": "openid",
+                "nonce": "n-0S6_WzA2Mj",
+                "client_metadata": client_metadata
+            }))
+            .unwrap()
+        };
+        let algorithms = async |client_metadata: serde_json::Value| {
+            SIOPv2::get_relying_party_supported_algorithms(&local_client(), &parameters(client_metadata))
+                .await
+                .unwrap()
+        };
+
+        // The relying party asked for one algorithm: the provider signs with that one or not at all.
+        for name in ["RS384", "ES512", "eddsa", "none"] {
+            let asked_for =
+                json!({ "subject_syntax_types_supported": ["did:test"], "id_token_signed_response_alg": name });
+            assert_eq!(algorithms(asked_for).await, vec![], "{name}");
+        }
+
+        // The controls: a name the library knows, and no name at all.
+        let asked_for =
+            json!({ "subject_syntax_types_supported": ["did:test"], "id_token_signed_response_alg": "ML-DSA-65" });
+        assert_eq!(algorithms(asked_for).await, vec![JwsAlgorithm::MlDsa65]);
+        let not_asked = json!({ "subject_syntax_types_supported": ["did:test"] });
+        assert_eq!(algorithms(not_asked).await, vec![JwsAlgorithm::EdDSA]);
+    }
+
     use oid4vc_core::authorization_response::AuthorizationResponse;
     use oid4vc_core::test_utils::{KeyStoreSubject, WithVerifier};
 
@@ -303,6 +335,34 @@ mod tests {
                 .unwrap();
             assert_eq!(id_token.rfc7519_claims.aud.as_deref(), Some(RELYING_PARTY));
         }
+    }
+
+    #[tokio::test]
+    async fn a_relying_party_refuses_an_id_token_signed_with_an_algorithm_outside_the_list_it_is_given() {
+        // The ID Token is signed correctly, and the relying party resolves the key that signed it.
+        let (provider, response) = response_signed_with(JwsAlgorithm::ES256).await;
+        let relying_party = KeyStoreSubject::new(RELYING_PARTY, "key-1", JwsAlgorithm::EdDSA)
+            .await
+            .unwrap()
+            .knowing(&provider);
+        let relying_party = crate::RelyingParty::new(Arc::new(relying_party), "did:test").unwrap();
+
+        for accepted_algorithms in [&[JwsAlgorithm::EdDSA, JwsAlgorithm::MlDsa65][..], &[]] {
+            #[allow(deprecated)]
+            let error = relying_party
+                .validate_response(&response, accepted_algorithms)
+                .await
+                .unwrap_err();
+            assert_eq!(error.to_string(), "A JWT signed with ES256 is not accepted here.");
+        }
+
+        // The control: with its algorithm in the list, the same ID Token is valid.
+        #[allow(deprecated)]
+        let id_token = relying_party
+            .validate_response(&response, &[JwsAlgorithm::EdDSA, JwsAlgorithm::ES256])
+            .await
+            .unwrap();
+        assert_eq!(id_token.rfc7519_claims.aud.as_deref(), Some(RELYING_PARTY));
     }
 
     #[tokio::test]

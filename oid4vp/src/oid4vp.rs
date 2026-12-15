@@ -185,6 +185,48 @@ mod tests {
         );
     }
 
+    #[tokio::test]
+    async fn a_verifier_that_lists_no_algorithm_the_library_knows_supports_none() {
+        let algorithms = async |vp_formats_supported: serde_json::Value| {
+            let parameters: AuthorizationRequestParameters = serde_json::from_value(json!({
+                "response_type": "vp_token",
+                "dcql_query": {
+                    "credentials": [{"id": "pid", "format": "dc+sd-jwt", "meta": {"vct_values": ["urn:eudi:pid:1"]}}]
+                },
+                "response_mode": "direct_post",
+                "nonce": "n-0S6_WzA2Mj",
+                "client_metadata": {
+                    "vp_formats_supported": vp_formats_supported,
+                    "subject_syntax_types_supported": ["did:key"]
+                }
+            }))
+            .unwrap();
+            OID4VP::get_relying_party_supported_algorithms(&oid4vc_core::http_client().into(), &parameters)
+                .await
+                .unwrap()
+        };
+
+        // The Wallet has no algorithm to sign with: none is taken in place of the ones the Verifier listed.
+        for vp_formats_supported in [
+            json!({ "jwt_vc_json": { "alg_values": ["RS384", "ES512"] } }),
+            json!({ "dc+sd-jwt": { "sd-jwt_alg_values": ["Ed25519", " ES256"] } }),
+            json!({ "vc+sd-jwt": { "sd-jwt_alg_values": ["none"] } }),
+        ] {
+            assert_eq!(
+                algorithms(vp_formats_supported.clone()).await,
+                vec![],
+                "{vp_formats_supported}"
+            );
+        }
+
+        // The control: the algorithms the library knows, of those the Verifier listed.
+        let listed = json!({ "dc+sd-jwt": { "sd-jwt_alg_values": ["Ed25519", "ES256", "ML-DSA-65"] } });
+        assert_eq!(
+            algorithms(listed).await,
+            vec![JwsAlgorithm::ES256, JwsAlgorithm::MlDsa65]
+        );
+    }
+
     /// A client for the plain `http` mock server on loopback, which the default client refuses. Building the default
     /// client first installs the TLS provider a plain `reqwest::Client` needs.
     fn local_client() -> reqwest_middleware::ClientWithMiddleware {

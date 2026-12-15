@@ -4,13 +4,16 @@ use oid4vc_core::{Subject, jwt::JwsAlgorithm};
 use oid4vci::credential_offer::CredentialConfigurationIds;
 use oid4vci::{
     credential_issuer::{
-        CredentialIssuer, authorization_server_metadata::AuthorizationServerMetadata,
+        CredentialIssuer,
+        authorization_server_metadata::AuthorizationServerMetadata,
+        credential_configurations_supported::{AlgIdentifier, CredentialConfigurationsSupportedObject},
         credential_issuer_metadata::CredentialIssuerMetadata,
     },
     credential_offer::{CredentialOffer, CredentialOfferParameters, Grants},
+    proof::ProofType,
 };
 use reqwest::Url;
-use std::{net::TcpListener, sync::Arc};
+use std::{collections::HashMap, net::TcpListener, sync::Arc};
 
 #[derive(Clone)]
 pub struct CredentialIssuerManager<S: Storage> {
@@ -21,6 +24,9 @@ pub struct CredentialIssuerManager<S: Storage> {
     /// The algorithms this Credential Issuer takes key proofs in: `EdDSA` and `ES256` unless set otherwise. A proof
     /// signed with another is refused, whatever the Credential Configuration lists and whatever the subject could
     /// verify. A Credential Configuration narrows these with its `proof_signing_alg_values_supported`.
+    ///
+    /// Set them with [`Self::with_proof_signing_algorithms`], which also keeps the metadata in step: assigning the
+    /// field leaves the metadata listing what it listed.
     pub proof_signing_algorithms: Vec<JwsAlgorithm>,
 }
 
@@ -29,6 +35,7 @@ impl<S: Storage> CredentialIssuerManager<S> {
         // `TcpListener::bind("127.0.0.1:0")` will bind to a random port.
         let listener = listener.unwrap_or_else(|| TcpListener::bind("127.0.0.1:0").unwrap());
         let issuer_url: Url = format!("http://{:?}", listener.local_addr()?).parse()?;
+        let proof_signing_algorithms = vec![JwsAlgorithm::EdDSA, JwsAlgorithm::ES256];
         Ok(Self {
             credential_issuer: CredentialIssuer {
                 subject: subject.clone(),
@@ -44,7 +51,7 @@ impl<S: Storage> CredentialIssuerManager<S> {
                     batch_credential_issuance: None,
                     signed_metadata: None,
                     display: None,
-                    credential_configurations_supported: storage.get_credential_configurations_supported(),
+                    credential_configurations_supported: advertised_configurations(&storage, &proof_signing_algorithms),
                 },
                 authorization_server_metadata: AuthorizationServerMetadata {
                     issuer: issuer_url.clone(),
@@ -58,12 +65,18 @@ impl<S: Storage> CredentialIssuerManager<S> {
             subject,
             storage,
             listener: Arc::new(listener),
-            proof_signing_algorithms: vec![JwsAlgorithm::EdDSA, JwsAlgorithm::ES256],
+            proof_signing_algorithms,
         })
     }
 
     /// Sets the algorithms this Credential Issuer takes key proofs in, in place of `EdDSA` and `ES256`.
+    ///
+    /// The Credential Configurations of the metadata are read from the storage again and list, for `jwt` key proofs,
+    /// the algorithms of their `proof_signing_alg_values_supported` that are among these: a Wallet that picks an
+    /// algorithm from the metadata picks one its proof is accepted with.
     pub fn with_proof_signing_algorithms(mut self, proof_signing_algorithms: Vec<JwsAlgorithm>) -> Self {
+        self.credential_issuer.metadata.credential_configurations_supported =
+            advertised_configurations(&self.storage, &proof_signing_algorithms);
         self.proof_signing_algorithms = proof_signing_algorithms;
         self
     }
@@ -102,4 +115,24 @@ impl<S: Storage> CredentialIssuerManager<S> {
             Ok(CredentialOffer::CredentialOffer(Box::new(self.credential_offer()?)).to_string())
         }
     }
+}
+
+/// The Credential Configurations of `storage` as the metadata lists them: for `jwt` key proofs, each lists the
+/// algorithms of its `proof_signing_alg_values_supported` that the Credential Issuer takes key proofs in, in the
+/// order the configuration has them. An entry that is no algorithm name is left out, and with none in common the
+/// list is empty: no Wallet finds an algorithm to sign with. A configuration without `jwt` key proofs stays as it is.
+fn advertised_configurations<S: Storage>(
+    storage: &S,
+    proof_signing_algorithms: &[JwsAlgorithm],
+) -> HashMap<String, CredentialConfigurationsSupportedObject> {
+    let mut configurations = storage.get_credential_configurations_supported();
+    for configuration in configurations.values_mut() {
+        if let Some(key_proof_metadata) = configuration.proof_types_supported.get_mut(&ProofType::Jwt) {
+            key_proof_metadata.proof_signing_alg_values_supported.retain(|listed| {
+                matches!(listed, AlgIdentifier::String(name)
+                    if proof_signing_algorithms.iter().any(|algorithm| algorithm.as_str() == name))
+            });
+        }
+    }
+    configurations
 }

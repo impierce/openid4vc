@@ -49,7 +49,7 @@ siopv2 = { version = "<version>", features = ["rsa"] }
 ```
 
 What can be verified is not what is accepted: whoever verifies a JWT lists the algorithms it takes (the relying party for an ID Token, the provider for a Request Object, the credential issuer for a key proof), and a JWT signed with another is refused.
-`RS384`, `RS512`, `PS384`, `PS512`, `ES384` and `ES512` are not verified.
+`RS384`, `RS512`, `PS384`, `PS512` and `ES512` are not verified. `ES384` is verified only by a subject or validator that brings its own `JwsVerifier`: `DefaultVerifier` does not verify it.
 [ADR 0003](docs/adr/0003-identity-kit-jose.md) lists what changed with the move from `jsonwebtoken`.
 
 ## Development

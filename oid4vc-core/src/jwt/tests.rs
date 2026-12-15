@@ -739,6 +739,181 @@ async fn a_key_that_is_not_for_verifying_with_the_algorithm_is_refused_whatever_
     }
 }
 
+// The order of the checks, and a key the header carries.
+
+#[tokio::test]
+async fn the_algorithm_is_checked_before_the_key_and_the_key_before_the_rest_of_the_header() {
+    let key = bare_key(&*subject(JwsAlgorithm::EdDSA).await);
+    let p256 = bare_key(&*subject(JwsAlgorithm::ES256).await);
+    let jwks = |key: &Jwk| JwkSet {
+        keys: vec![key.clone().with_kid(KID)],
+    };
+    let verifier = Permissive::default();
+
+    // An algorithm that is not accepted, with a key that does not fit and a critical extension: the algorithm is
+    // what is refused, also by `decode_with_jwk` for a header with a `kid` or without a `jwk`.
+    for (header, accepted_algorithms, refusal) in [
+        (
+            format!(r#"{{"alg":"HS256","kid":"{KID}","jwk":{{"kty":"oct","k":"AAAA"}},"crit":["exp"]}}"#),
+            ALL,
+            "A JWT signed with a shared secret (HS256) is not accepted.",
+        ),
+        (
+            format!(r#"{{"alg":"EdDSA","kid":"{KID}","crit":["exp"]}}"#),
+            &[JwsAlgorithm::ES256][..],
+            "A JWT signed with EdDSA is not accepted here.",
+        ),
+    ] {
+        let jwt = unsigned(&header);
+        let with_the_key = decode::<Value>(&jwt, &p256, accepted_algorithms, &verifier);
+        assert_eq!(error(with_the_key), refusal);
+        let with_the_set = decode_with_jwks::<Value>(&jwt, &jwks(&p256), accepted_algorithms, &verifier);
+        assert_eq!(error(with_the_set), refusal);
+        let with_the_jwk = decode_with_jwk::<Value>(&jwt, accepted_algorithms, &verifier);
+        assert_eq!(error(with_the_jwk), refusal);
+    }
+    // The same for an algorithm `decode_with_jwk` takes from no caller.
+    let ml_dsa = unsigned(&format!(r#"{{"alg":"ML-DSA-44","kid":"{KID}"}}"#));
+    assert_eq!(
+        error(decode_with_jwk::<Value>(&ml_dsa, ALL, &verifier)),
+        "Unsupported algorithm ML-DSA-44"
+    );
+
+    // An accepted algorithm, a key that does not fit and a critical extension: the key is what is refused.
+    let with_crit = unsigned(&format!(r#"{{"alg":"EdDSA","kid":"{KID}","crit":["exp"]}}"#));
+    assert_eq!(
+        error(decode::<Value>(&with_crit, &p256, ALL, &verifier)),
+        "The key is not one EdDSA signs with."
+    );
+    assert_eq!(
+        error(decode::<Value>(
+            &with_crit,
+            &key.clone().with_key_use("enc"),
+            ALL,
+            &verifier
+        )),
+        "The key is not for verifying signatures of EdDSA (`use`, `key_ops`, `alg`)."
+    );
+    assert_eq!(
+        error(decode_with_jwks::<Value>(&with_crit, &jwks(&p256), ALL, &verifier)),
+        "No key of the JWK Set fits the JWT (EdDSA)."
+    );
+    assert_eq!(
+        error(decode_with_jwk::<Value>(&with_crit, ALL, &verifier)),
+        "A JWT that names its key by `jwk` must not have a `kid`."
+    );
+
+    // A key that fits: the critical extension is refused, before what else the header has.
+    let with_crit_and_b64 = unsigned(&format!(
+        r#"{{"alg":"EdDSA","kid":"{KID}","crit":["b64"],"b64":false}}"#
+    ));
+    for refused in [
+        decode::<Value>(&with_crit_and_b64, &key, ALL, &verifier),
+        decode_with_jwks::<Value>(&with_crit_and_b64, &jwks(&key), ALL, &verifier),
+    ] {
+        assert_eq!(
+            error(refused),
+            "A JWT with a `crit` header is not accepted: no extension is supported."
+        );
+    }
+    assert_eq!(verifier.count(), 0);
+}
+
+#[tokio::test]
+async fn a_b64_member_that_is_not_true_is_refused_before_the_signature_is_verified() {
+    let key = bare_key(&*subject(JwsAlgorithm::EdDSA).await);
+    let jwks = JwkSet {
+        keys: vec![key.clone().with_kid(KID)],
+    };
+
+    // RFC 7797: `b64` says whether the payload is base64url-encoded. Only a payload that is can be read here.
+    for b64 in ["false", "null", r#""true""#, "1"] {
+        let jwt = unsigned(&format!(r#"{{"alg":"EdDSA","kid":"{KID}","b64":{b64}}}"#));
+        let verifier = Permissive::default();
+        for refused in [
+            decode::<Value>(&jwt, &key, ALL, &verifier),
+            decode_with_jwks::<Value>(&jwt, &jwks, ALL, &verifier),
+        ] {
+            let error = error(refused);
+            assert!(error.contains("unencoded payloads"), "{b64}: {error}");
+        }
+        assert_eq!(verifier.count(), 0, "{b64}");
+    }
+
+    let jwt = unsigned(&format!(r#"{{"alg":"EdDSA","kid":"{KID}","b64":true}}"#));
+    assert!(decode::<Value>(&jwt, &key, ALL, &Permissive::default()).is_ok());
+}
+
+#[tokio::test]
+async fn the_signature_is_verified_before_the_payload_is_read() {
+    let key = bare_key(&*subject(JwsAlgorithm::EdDSA).await);
+    // Not signed, with a payload that is no JSON object.
+    let jwt = [
+        URL_SAFE_NO_PAD.encode(format!(r#"{{"alg":"EdDSA","kid":"{KID}"}}"#)),
+        URL_SAFE_NO_PAD.encode("[1]"),
+        URL_SAFE_NO_PAD.encode([0u8; 64]),
+    ]
+    .join(".");
+
+    let error = error(decode::<Value>(&jwt, &key, ALL, &DefaultVerifier));
+    assert!(error.contains("signature verification failed"), "{error}");
+}
+
+#[tokio::test]
+async fn a_key_the_header_carries_is_not_verified_with_where_the_key_comes_from_elsewhere() {
+    let subject = subject(JwsAlgorithm::EdDSA).await;
+    let key = bare_key(&subject);
+    let jwks = JwkSet {
+        keys: vec![key.clone().with_kid(KID)],
+    };
+    let other = subject_of_another_key().await;
+    // The key of another subject by value, and where a certificate chain and a JWK Set of an attacker would be.
+    let header = format!(
+        r#"{{"alg":"EdDSA","kid":"{KID}","jwk":{},"x5c":["MIIB"],"jku":"https://attacker.example/jwks.json","x5u":"https://attacker.example/chain.pem"}}"#,
+        serde_json::to_string(&bare_key(&other)).unwrap()
+    );
+
+    // Signed with the key the `kid` names, the JWT is verified with it whatever else the header carries.
+    let jwt = subject.sign_text(&header, "{}").await.unwrap();
+    assert!(
+        Validator::Subject(subject.clone())
+            .decode::<Value>(jwt.clone(), ALL)
+            .await
+            .is_ok()
+    );
+    assert!(decode::<Value>(&jwt, &key, ALL, &DefaultVerifier).is_ok());
+    assert!(decode_with_jwks::<Value>(&jwt, &jwks, ALL, &DefaultVerifier).is_ok());
+
+    // Signed with the key the header carries, it is not.
+    let jwt = other.sign_text(&header, "{}").await.unwrap();
+    for refused in [
+        Validator::Subject(subject.clone())
+            .decode::<Value>(jwt.clone(), ALL)
+            .await,
+        decode::<Value>(&jwt, &key, ALL, &DefaultVerifier),
+        decode_with_jwks::<Value>(&jwt, &jwks, ALL, &DefaultVerifier),
+    ] {
+        let error = error(refused);
+        assert!(error.contains("signature verification failed"), "{error}");
+    }
+
+    // The header is read all the same: a `jwk` that is no JWK makes it malformed.
+    for jwk in ["{}", r#"{"kty":7}"#, r#"{"kty":"OKP","key_ops":"verify"}"#] {
+        let jwt = unsigned(&format!(r#"{{"alg":"EdDSA","kid":"{KID}","jwk":{jwk}}}"#));
+        let verifier = Permissive::default();
+        for refused in [
+            decode::<Value>(&jwt, &key, ALL, &verifier),
+            decode_with_jwks::<Value>(&jwt, &jwks, ALL, &verifier),
+        ] {
+            let error = error(refused);
+            assert!(error.contains("invalid JWS protected header"), "{jwk}: {error}");
+        }
+        assert_eq!(verifier.count(), 0, "{jwk}");
+    }
+    let jwt = unsigned(&format!(r#"{{"alg":"EdDSA","kid":"{KID}","jwk":null}}"#));
+    assert!(decode::<Value>(&jwt, &key, ALL, &Permissive::default()).is_ok());
+}
+
 // The verifier.
 
 #[tokio::test]
@@ -1603,7 +1778,7 @@ async fn decode_with_jwks_leaves_keys_of_another_type_or_curve_out() {
             "x": "f83OJ3D2xF1Bg8vub9tLe1gHMzV76e8Tus9uPHvRVEU",
             "y": "x_FEzRu9m36HLN_tue659LNpXW6pCyStikYjKIWI5a0"
         },
-        { "kty": "RSA", "n": URL_SAFE_NO_PAD.encode([1u8; 256]), "e": "AQAB" },
+        { "kty": "RSA", "n": URL_SAFE_NO_PAD.encode([0xffu8; 256]), "e": "AQAB" },
         serde_json::to_value(crate::jwt::tests::subject(JwsAlgorithm::MlDsa44).await.public_jwk()).unwrap()
     ]))
     .unwrap();
@@ -1660,6 +1835,136 @@ async fn decode_with_jwks_verifies_ml_dsa_with_the_akp_key_of_its_algorithm() {
         );
         let relabelled = of_another_parameter_set.with_alg(algorithm.as_str());
         assert!(decode_with::<Value>(&without_kid, vec![relabelled]).is_err());
+    }
+}
+
+#[tokio::test]
+async fn a_jwk_set_leaves_out_keys_without_the_members_of_their_type() {
+    // RFC 7517, Section 5: keys "that are missing required members" are ignored.
+    let subject = subject(JwsAlgorithm::EdDSA).await;
+    let key = serde_json::to_value(bare_key(&subject)).unwrap();
+    let jwks: JwkSet = serde_json::from_value(json!({
+        "keys": [
+            { "kty": "OKP", "crv": "Ed25519", "kid": "okp-without-x" },
+            { "kty": "OKP", "x": "11qYAYKxCrfVS_7TyWQHOg7hcvPapiMlrwIaaPcHURo", "kid": "okp-without-crv" },
+            { "kty": "EC", "crv": "P-256", "x": "f83OJ3D2xF1Bg8vub9tLe1gHMzV76e8Tus9uPHvRVEU", "kid": "ec-without-y" },
+            { "kty": "RSA", "e": "AQAB", "kid": "rsa-without-n" },
+            { "kty": "AKP", "alg": "ML-DSA-44", "kid": "akp-without-pub" },
+            { "kty": "AKP", "pub": "AAAA", "kid": "akp-without-alg" },
+            key,
+            { "kty": "FUTURE", "kid": "of-a-type-to-come" }
+        ]
+    }))
+    .unwrap();
+
+    let kids: Vec<_> = jwks.keys.iter().map(Jwk::kid).collect();
+    assert_eq!(kids, [None, Some("of-a-type-to-come")]);
+
+    // The one key that is left is the one a JWT without a `kid` is verified with.
+    let jwt = signed_for_jwks(&subject, "", &json!({})).await;
+    assert!(decode_with_jwks::<Value>(&jwt, &jwks, ALL, &DefaultVerifier).is_ok());
+
+    // A set built in code is not filtered when it is built: such a key fits no JWT all the same.
+    let incomplete: Jwk = serde_json::from_value(json!({ "kty": "OKP", "crv": "Ed25519" })).unwrap();
+    assert!(decode_with::<Value>(&jwt, vec![incomplete.clone(), bare_key(&subject)]).is_ok());
+    assert_eq!(
+        error(decode_with::<Value>(&jwt, vec![incomplete])),
+        "No key of the JWK Set fits the JWT (EdDSA)."
+    );
+}
+
+#[tokio::test]
+async fn a_jwk_set_leaves_out_keys_with_values_out_of_range() {
+    // RFC 7517, Section 5: keys "for which values are out of the supported ranges" are ignored.
+    let subject = subject(JwsAlgorithm::EdDSA).await;
+    let ml_dsa_44 = crate::jwt::tests::subject(JwsAlgorithm::MlDsa44)
+        .await
+        .public_jwk()
+        .clone();
+    let of = |length: usize| URL_SAFE_NO_PAD.encode(vec![7u8; length]);
+    let rsa = |modulus: &[u8], e: &str| json!({ "kty": "RSA", "n": URL_SAFE_NO_PAD.encode(modulus), "e": e });
+    let read = |entry: &Value| -> Vec<Jwk> {
+        serde_json::from_value::<JwkSet>(json!({ "keys": [entry] }))
+            .unwrap()
+            .keys
+    };
+
+    for entry in [
+        json!({ "kty": "OKP", "crv": "Ed25519", "x": "***" }),
+        json!({ "kty": "OKP", "crv": "Ed25519", "x": of(3) }),
+        json!({ "kty": "OKP", "crv": "Ed25519", "x": of(33) }),
+        // 32 bytes that are no point of the curve.
+        json!({ "kty": "OKP", "crv": "Ed25519", "x": of(32) }),
+        json!({ "kty": "OKP", "crv": "X25519", "x": of(31) }),
+        json!({ "kty": "EC", "crv": "P-256", "x": "f83OJ3D2xF1Bg8vub9tLe1gHMzV76e8Tus9uPHvRVEU", "y": "***" }),
+        json!({ "kty": "EC", "crv": "P-256", "x": of(33), "y": of(32) }),
+        json!({ "kty": "EC", "crv": "P-256", "x": of(32), "y": of(32) }),
+        json!({ "kty": "EC", "crv": "secp256k1", "x": of(31), "y": of(32) }),
+        json!({ "kty": "EC", "crv": "P-384", "x": of(32), "y": of(32) }),
+        rsa(&[1, 0, 1], "AQAB"),
+        // A modulus of 2047 bits.
+        rsa(&[&[0x7f][..], &[0xff; 255]].concat(), "AQAB"),
+        rsa(&[0xff; 256], ""),
+        json!({ "kty": "RSA", "n": "***", "e": "AQAB" }),
+        json!({ "kty": "AKP", "alg": "ML-DSA-44", "pub": "***" }),
+        json!({ "kty": "AKP", "alg": "ML-DSA-44", "pub": of(3) }),
+        json!({ "kty": "AKP", "alg": "ML-DSA-65", "pub": ml_dsa_44.pub_key() }),
+        json!({ "kty": "AKP", "alg": "ES256", "pub": ml_dsa_44.pub_key() }),
+    ] {
+        assert_eq!(read(&entry), [], "{entry}");
+    }
+
+    for entry in [
+        serde_json::to_value(bare_key(&subject)).unwrap(),
+        json!({ "kty": "OKP", "crv": "X25519", "x": of(32) }),
+        serde_json::to_value(es256_key()).unwrap(),
+        serde_json::to_value(es256k_key()).unwrap(),
+        // The size of its coordinates is all that is known of a P-384 key.
+        json!({ "kty": "EC", "crv": "P-384", "x": of(48), "y": of(48) }),
+        serde_json::to_value(&rs256_jwks().keys[0]).unwrap(),
+        // 2048 bits after a zero byte.
+        rsa(&[&[0x00, 0x80][..], &[0x00; 254], &[0x01]].concat(), "AQAB"),
+        serde_json::to_value(&ml_dsa_44).unwrap(),
+        // Of a curve, an algorithm or a type the library does not know: there is nothing to check them against.
+        json!({ "kty": "OKP", "crv": "Ed448", "x": of(3) }),
+        json!({ "kty": "EC", "crv": "P-521", "x": of(3), "y": "***" }),
+        json!({ "kty": "AKP", "alg": "SLH-DSA-SHA2-128s", "pub": of(3) }),
+        json!({ "kty": "FUTURE", "x": "***" }),
+    ] {
+        assert_eq!(read(&entry).len(), 1, "{entry}");
+    }
+
+    // Whether the coordinates are a point of secp256k1 is checked where the curve is in the build.
+    let no_point = json!({ "kty": "EC", "crv": "secp256k1", "x": of(32), "y": of(32) });
+    assert_eq!(read(&no_point).is_empty(), cfg!(feature = "secp256k1"));
+
+    // Next to the key that signed, such an entry leaves the choice of the key as it is: for a JWT without a `kid`,
+    // and for one whose `kid` both have. A set built in code is not filtered when it is built, and is read the same.
+    let key = bare_key(&subject);
+    let without_kid = signed_for_jwks(&subject, "", &json!({})).await;
+    let with_kid = signed_for_jwks(&subject, &format!(r#","kid":"{KID}""#), &json!({})).await;
+    for x in ["***", &of(3), &of(32)] {
+        let entry = json!({ "kty": "OKP", "crv": "Ed25519", "x": x });
+        let read: JwkSet = serde_json::from_value(json!({ "keys": [entry, key] })).unwrap();
+        assert!(decode_with_jwks::<Value>(&without_kid, &read, ALL, &DefaultVerifier).is_ok());
+
+        let entry: Jwk = serde_json::from_value(entry).unwrap();
+        assert!(decode_with::<Value>(&without_kid, vec![entry.clone(), key.clone()]).is_ok());
+        let named = vec![entry.clone().with_kid(KID), key.clone().with_kid(KID)];
+        assert!(decode_with::<Value>(&with_kid, named).is_ok(), "{x}");
+
+        // Alone, it fits no JWT, whatever the verifier.
+        let verifier = Permissive::default();
+        assert_eq!(
+            error(decode_with_jwks::<Value>(
+                &without_kid,
+                &JwkSet { keys: vec![entry] },
+                ALL,
+                &verifier
+            )),
+            "No key of the JWK Set fits the JWT (EdDSA)."
+        );
+        assert_eq!(verifier.count(), 0);
     }
 }
 

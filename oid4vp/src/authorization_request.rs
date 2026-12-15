@@ -452,6 +452,17 @@ mod tests {
     }
 
     #[test]
+    fn alg_values_name_an_algorithm_by_its_exact_name() {
+        // RFC 7515, Section 4.1.1: an `alg` value is "a case-sensitive ASCII string".
+        let json = r#"[" ES256","ES256 ","es256","EDDSA","ES256\u0000","ML-DSA-65\n"]"#;
+        let alg_values: AlgValues = from_str(json).unwrap();
+
+        assert_eq!(alg_values.names().len(), 6);
+        assert!(alg_values.algorithms().is_empty(), "{:?}", alg_values.algorithms());
+        assert_eq!(serde_json::to_string(&alg_values).unwrap(), json);
+    }
+
+    #[test]
     fn alg_values_that_are_empty_or_no_list_are_an_error() {
         assert!(from_str::<AlgValues>("[]").is_err());
         assert!(from_str::<AlgValues>(r#""ES256""#).is_err());

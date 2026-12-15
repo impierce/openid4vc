@@ -153,6 +153,8 @@ impl Provider {
         );
         let mut authorization_request = self
             .validate_request_object(authorization_request, async |client_id, request_object| {
+                // Refused before the keys of the client are asked for: the lookup is the caller's, and may be remote.
+                oid4vc_core::jwt::decode_header(&request_object)?.algorithm_among(self.request_object_algorithms())?;
                 let jwks = keys_of(client_id.clone()).await?;
                 let claims: serde_json::Value = oid4vc_core::jwt::decode_with_jwks(
                     &request_object,
@@ -799,6 +801,26 @@ mod tests {
     }
 
     #[tokio::test]
+    async fn a_request_object_is_refused_before_its_keys_are_looked_up_when_its_algorithm_is_not_taken() {
+        let (_, request_object) = request_object_signed_with(JwsAlgorithm::ES256, FEDERATION_CLIENT_ID).await;
+        let wallet: SigningSubject = Arc::new(
+            KeyStoreSubject::new("did:test:wallet", "key-1", JwsAlgorithm::EdDSA)
+                .await
+                .unwrap(),
+        );
+
+        let error = Provider::new(wallet, vec!["did:test"], vec![JwsAlgorithm::EdDSA])
+            .unwrap()
+            .validate_request_with_keys(
+                by_value(FEDERATION_CLIENT_ID, &request_object),
+                async |_| -> Result<JwkSet> { panic!("no keys are looked up for an algorithm that is not taken") },
+            )
+            .await
+            .unwrap_err();
+        assert_eq!(format!("{error:#}"), "A JWT signed with ES256 is not accepted here.");
+    }
+
+    #[tokio::test]
     async fn a_request_object_valid_now_is_accepted_whatever_its_iss() {
         let now = chrono::Utc::now().timestamp();
         // OpenID4VP 1.0, Section 5: the Wallet MUST ignore `iss`.
@@ -1113,6 +1135,78 @@ mod tests {
                     assert!(result.is_ok(), "{signed_with}: {:?}", result.err());
                 }
             }
+        }
+    }
+
+    #[tokio::test]
+    async fn a_request_object_under_a_did_signed_with_a_key_of_another_did_is_refused() {
+        for client_id in ["did:test:another", "decentralized_identifier:did:test:another"] {
+            // Signed correctly by `did:test:verifier`, whose key the wallet resolves, in the name of another DID.
+            let (verifier, request_object) = request_object_signed_with(JwsAlgorithm::EdDSA, client_id).await;
+            let wallet: SigningSubject = Arc::new(wallet_knowing(&verifier).await);
+            let provider = Provider::new(wallet, vec!["did:test"], vec![JwsAlgorithm::EdDSA]).unwrap();
+
+            let error = provider
+                .validate_request(by_value(client_id, &request_object))
+                .await
+                .unwrap_err();
+            assert_eq!(
+                error.to_string(),
+                "The Request Object is not signed with a key of its Client Identifier; it is not processed."
+            );
+        }
+
+        // The control: in its own name, with or without the prefix, the Request Object of the same verifier is valid.
+        for client_id in [VERIFIER.to_string(), format!("decentralized_identifier:{VERIFIER}")] {
+            let (verifier, request_object) = request_object_signed_with(JwsAlgorithm::EdDSA, &client_id).await;
+            let wallet: SigningSubject = Arc::new(wallet_knowing(&verifier).await);
+            let provider = Provider::new(wallet, vec!["did:test"], vec![JwsAlgorithm::EdDSA]).unwrap();
+
+            let request = provider
+                .validate_request(by_value(&client_id, &request_object))
+                .await
+                .unwrap();
+            assert_eq!(request.body.client_id, client_id);
+        }
+    }
+
+    #[tokio::test]
+    async fn the_client_metadata_of_a_request_verified_with_keys_is_removed_by_value_and_by_reference() {
+        // OpenID4VP 1.0, Section 5.9.3: the metadata of an `openid_federation` client is that of its Trust Chain.
+        for client_metadata in [
+            serde_json::json!({ "client_metadata": { "subject_syntax_types_supported": ["did:test"] } }),
+            serde_json::json!({ "client_metadata_uri": "https://verifier.example/client_metadata" }),
+        ] {
+            let verifier = Arc::new(
+                KeyStoreSubject::new(VERIFIER, "key-1", JwsAlgorithm::EdDSA)
+                    .await
+                    .unwrap(),
+            );
+            let mut request = serde_json::json!({
+                "scope": "openid",
+                "response_type": "id_token",
+                "client_id": FEDERATION_CLIENT_ID,
+                "redirect_uri": "https://verifier.example/cb",
+                "response_mode": "direct_post",
+                "nonce": "n-0S6_WzA2Mj"
+            });
+            request
+                .as_object_mut()
+                .unwrap()
+                .extend(client_metadata.as_object().unwrap().clone());
+            let header = JwsHeader::new(JwsAlgorithm::EdDSA).with_typ("oauth-authz-req+jwt");
+            let request_object = oid4vc_core::jwt::encode(verifier.clone(), header, request, "did:test")
+                .await
+                .unwrap();
+
+            let request = with_keys(by_value(FEDERATION_CLIENT_ID, &request_object), jwks_of(&verifier))
+                .await
+                .unwrap();
+
+            let extension = request.body.extension.as_object().unwrap();
+            assert!(!extension.contains_key("client_metadata"), "{client_metadata}");
+            assert!(!extension.contains_key("client_metadata_uri"), "{client_metadata}");
+            assert_eq!(extension["nonce"], "n-0S6_WzA2Mj");
         }
     }
 

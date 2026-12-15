@@ -136,7 +136,7 @@ pub trait Extension: Serialize + ... {
     async fn get_relying_party_supported_algorithms(request_parameters) -> Result<Vec<JwsAlgorithm>>;
     async fn get_relying_party_supported_syntax_types(request_parameters) -> Result<Vec<SubjectSyntaxType>>;
     fn build_authorization_response(jwts, user_input, redirect_uri, state) -> Result<AuthorizationResponse<Self>>;
-    async fn decode_authorization_response(validator, response) -> Result<ResponseItem>;
+    async fn decode_authorization_response(validator, response, accepted_algorithms) -> Result<ResponseItem>;
 }
 pub trait OpenID4VC {}          // marker: an Extension that is a real protocol (SIOPv2, OID4VP)
 pub struct Generic;              // Extension whose parameters are `serde_json::Value`
@@ -173,21 +173,33 @@ with the key in the `jwk` header (`EdDSA`, `ES256` and ML-DSA, whose key is an `
 header's algorithm, [ADR 0004](adr/0004-akp-keys-by-value.md)), `decode_with_jwks` with the key of a
 JWK Set
 (`JwkSet`) that fits the header. All three take the algorithms the caller accepts and the
-`JwsVerifier` to verify with, and check the same things in the same order:
+`JwsVerifier` to verify with, and check in this order:
 
 1. The header reads: an `alg` that is a string, no member name twice, members of the right JSON type.
 2. The algorithm is one the caller accepts. There is no default: the relying party passes the
    algorithms it asked for, the provider those it takes Request Objects in, the credential issuer
    those it takes key proofs in. Shared-secret algorithms (`HS256`, `HS384`, `HS512`) and names that
-   are no algorithm are refused here.
-3. The key fits: its type and curve are the algorithm's, an `AKP` key names the algorithm, and on
-   the `kid` and JWK Set paths its `use`, `key_ops` and `alg` allow verifying with it.
+   are no algorithm are refused here. `decode_with_jwk` also refuses every algorithm but `EdDSA` and
+   `ES256`.
+3. The key fits. Its type and curve are the algorithm's, and an `AKP` key names the algorithm. What
+   else is checked depends on where the key comes from:
+   - `decode`: the `use`, `key_ops` and `alg` of the key allow verifying with it.
+   - `decode_with_jwk`: the header has a `jwk` and no `kid`, and the `jwk` is a public key, without
+     a private member.
+   - `decode_with_jwks`: exactly one key of the set fits. A key fits when the header names no `kid`
+     or its `kid`, its `use`, `key_ops` and `alg` allow verifying with it, and its members hold a
+     public key of its type. No signature is verified to choose between keys.
 4. The header has no `crit`.
-5. The verifier accepts the signature.
-6. The payload is a JSON object without a member name twice, and reads as the claims type.
+5. The JWT reads as identity-kit's `CompactJws`: payload and signature are base64url, a `b64` member
+   is `true` (any other value, `null` included, is refused), and a `jwk` member that is not `null`
+   is a JWK, also where the JWT is not verified with it.
+6. The verifier accepts the signature.
+7. The payload is a JSON object without a member name twice, and reads as the claims type.
 
-Steps 1 to 4 and 6 are code of `oid4vc_core::jwt`, so they hold whatever `JwsVerifier` an
-application brings. Registered claims (`exp`, `nbf`, `aud`) are the caller's to check.
+Steps 1 to 4 and 7 are code of `oid4vc_core::jwt` and step 5 is identity-kit's, so all of them hold
+whatever `JwsVerifier` an application brings. Registered claims (`exp`, `nbf`, `aud`) are the
+caller's to check. `Validator::decode` does steps 1 and 2 itself, asks for the key its `kid` names
+and passes it to `decode`: no key is looked up for an algorithm that is not accepted.
 
 `decode_header` and `extract_header` only do step 1: they read `kid`, `typ` and the name of the
 algorithm of any JWT, also of one the library does not verify. Metadata keeps algorithm names the
@@ -204,7 +216,8 @@ Credentials and presentations are verified with identity-kit's three extension p
 `resolver::KeyResolver` turns the key reference of a JWT into a public key (identity-kit's
 `Resolver` with the DID methods a verifier accepts, `CompositeKeyResolver` to add keys by value or
 the key sets of HTTPS issuers), a `jose::JwsVerifier` checks the signature (`DefaultVerifier`:
-EdDSA, ES256, ES256K with low `s` only (feature `secp256k1`), and ML-DSA-44, ML-DSA-65 and ML-DSA-87), and a `vc::validation::StatusCheck` checks the
+EdDSA, ES256, ES256K with low `s` only (feature `secp256k1`), RS256 and PS256 (feature `rsa`), and
+ML-DSA-44, ML-DSA-65 and ML-DSA-87), and a `vc::validation::StatusCheck` checks the
 `credentialStatus` entries and `status` claims (`StatusListCheck` for the Token Status List).
 `oid4vp`'s validator is generic over all three, so it is independent of any DID method or status
 list implementation.
