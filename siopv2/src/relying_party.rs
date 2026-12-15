@@ -60,8 +60,10 @@ impl RelyingParty {
     /// Validates a [`AuthorizationResponse`] by decoding the header of the id_token, fetching the public key corresponding to
     /// the key identifier and finally decoding the id_token using the public key and by validating the signature.
     ///
-    /// `accepted_algorithms` are the algorithms the relying party takes an ID Token under: what it asked for with
-    /// `id_token_signed_response_alg`. A token signed with another is refused.
+    /// `accepted_algorithms` are the algorithms the relying party takes an ID Token in: the signing algorithms it
+    /// supports, as `RelyingPartyManager` of `oid4vc-manager` passes them. A token signed with another is refused. The
+    /// `id_token_signed_response_alg` of the request is not looked at: a relying party that takes only the algorithm
+    /// it asked for passes that one.
     #[tracing::instrument(level = "debug", err, skip(self, authorization_response))]
     pub async fn validate_response<E: Extension>(
         &self,

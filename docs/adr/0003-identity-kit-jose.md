@@ -36,8 +36,10 @@ key without its type, could not hand such a key to the verification.
 4. A JWK Set is `oid4vc_core::jwt::JwkSet`, a struct with `keys: Vec<Jwk>` (RFC 7517, Section 5);
    identity-kit has no public type for it. Reading one skips the entries that are no key the
    library can read (RFC 7517, Section 5: such keys "SHOULD" be ignored), so one entry of an
-   unknown type does not cost the others. `find(kid)` returns the key with a `kid`. It has no
-   `Hash`, because `Jwk` has none.
+   unknown type does not cost the others. An entry of a known type is skipped when it lacks the
+   members of that type or holds a value that is no key of it, such as an `x` that is not base64url
+   or not of the length of the curve; `decode_with_jwks` takes no such key from a set built in
+   code either. `find(kid)` returns the key with a `kid`. It has no `Hash`, because `Jwk` has none.
 5. A header that was received is `oid4vc_core::jwt::Header`, not `JwsHeader`: it keeps the members
    as they were sent and the algorithm as a name. `alg()` is that name, `algorithm()` the
    `JwsAlgorithm` of that name, `has(name)` whether a member is there, `null` included.
@@ -73,12 +75,15 @@ key without its type, could not hand such a key to the verification.
    - no object of the header or of the payload has a member name twice, at any depth (every path,
      and the functions that only read a header);
    - the payload is a JSON object.
-9. Reading a header does not depend on its algorithm. `jwt::decode_header`, `jwt::extract_header`
-   and `utils::did::extract_normalized_did_kid_from_jwt` read `kid`, `typ` and the name of the
-   algorithm of any JWT, also one signed with an algorithm the library does not verify. An
-   algorithm that is unknown, or a shared secret (`HS256`, `HS384`, `HS512`, refused by name so that
-   the reason is in the error), is refused where verification starts: by `Header::algorithm` and
-   by every function that takes `accepted_algorithms`.
+9. Reading a header does not depend on its algorithm. `jwt::decode_header` and `jwt::extract_header`
+   read `kid`, `typ` and the name of the algorithm of any JWT, also one signed with an algorithm the
+   library does not verify. An algorithm that is unknown, or a shared secret (`HS256`, `HS384`,
+   `HS512`, refused by name so that the reason is in the error), is refused where verification
+   starts: by `Header::algorithm` and by every function that takes `accepted_algorithms`.
+   `utils::did::extract_normalized_did_kid_from_jwt` reads the header in the same way. For a `kid`
+   that is relative (`#key-1`) it also reads `iss` from the payload, which is not verified and not
+   checked for a member name twice: of two `iss` members it takes the last. The functions of
+   `oid4vc_core::jwt` that verify refuse such a payload (8).
 10. `Verify::jws_verifier` is a new provided method that returns `DefaultVerifier`. The functions
     of `oid4vc_core::jwt` that verify take the verifier as an argument, and the callers of the
     workspace pass the one of their `Validator` or `Subject`. An application that verifies in
@@ -113,7 +118,12 @@ key without its type, could not hand such a key to the verification.
     The crates of the workspace depend on one another without default features and pass their own
     on, so `default-features = false` on the crates an application depends on turns `secp256k1`
     off. Cargo builds identity-kit once for a build, with the features any crate of it asks for:
-    what `DefaultVerifier` can verify is a property of the build. What is accepted is not: see 7.
+    what `DefaultVerifier` can verify is a property of the build. What is accepted is not, for the
+    JWTs that are verified against a list of accepted algorithms: Request Objects, ID Tokens and
+    key proofs (7). VP Tokens and the credentials in them have no such list. `VpTokenValidator`
+    takes no accepted algorithms and verifies with its `JwsVerifier`, `DefaultVerifier` unless
+    another is given: a presentation or a credential signed with any algorithm that verifier
+    verifies is accepted, so a build with `rsa` also accepts those signed with `RS256` and `PS256`.
 
 ## Consequences
 
@@ -157,6 +167,8 @@ Headers and payloads:
 - A member name twice in the header or in the payload is refused at any depth, on every path and
   by the functions that only read a header. Before, it was refused for the members the header and
   claims types name (`alg`, `kid`, `typ`, `aud`, `nonce`, `exp` and the like) and not for others.
+- The payload has to be a JSON object on every path, also where the claims type would read another
+  JSON value (8).
 - An `alg` that is no string, an `x5c` that is no array of strings, and a `typ`, `kid` or `jwk` of
   the wrong JSON type are refused when the header is read. `kid`, `jwk` and `x5c` that are `null`
   count as present where a JWT has to name its key in exactly one way.
