@@ -7,6 +7,17 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+## [0.12.0](https://github.com/impierce/openid4vc/compare/oid4vc-manager-v0.11.0...oid4vc-manager-v0.12.0) - 2026-12-17
+
+### Added
+
+- [**breaking**] sign and verify JWTs with ML-DSA `AKP` key in `jwk` header ([#265](https://github.com/impierce/openid4vc/pull/265))
+- [**breaking**] sign and verify JWTs with JOSE types from IdentityKit ([#264](https://github.com/impierce/openid4vc/pull/264))
+
+### Fixed
+
+- *(oid4vc-manager)* [**breaking**] bind issued credential to key of key proof ([#269](https://github.com/impierce/openid4vc/pull/269))
+
 ## [0.11.0](https://github.com/impierce/openid4vc/compare/oid4vc-manager-v0.10.0...oid4vc-manager-v0.11.0) - 2026-12-07
 
 ### Added
