@@ -1189,18 +1189,94 @@ fn write_fuzz_seeds() {
     .unwrap();
 }
 
+/// The claims of [`claims`] with a `redirect_uri` and a `response_uri`, in this order.
+fn claims_with_both(client_id: &str, redirect_uri: &str, response_uri: &str) -> Value {
+    let mut claims = claims(client_id, response_uri);
+    let object = claims.as_object_mut().unwrap();
+    let response_uri = object.remove("response_uri").unwrap();
+    object.insert("redirect_uri".to_string(), json!(redirect_uri));
+    object.insert("response_uri".to_string(), response_uri);
+    claims
+}
+
 #[test]
-fn a_request_object_with_both_a_redirect_uri_and_a_response_uri_is_refused() {
-    // Only one of them is compared with the DNS name; the other would be left in the parameters (OpenID4VP 1.0,
-    // Section 5.1: "When the response_uri parameter is present, the redirect_uri Authorization Request parameter MUST
-    // NOT be present").
-    for (first, second) in [("redirect_uri", "response_uri"), ("response_uri", "redirect_uri")] {
+fn a_request_object_with_both_uris_on_the_dns_name_is_authenticated() {
+    // Refusing it (OpenID4VP 1.0, Section 5.1: "When the response_uri parameter is present, the redirect_uri
+    // Authorization Request parameter MUST NOT be present") is the caller's, which can then send the error response
+    // to a URI the certificate covers.
+    let claims = claims_with_both(
+        CLIENT_ID,
+        "https://verifier.example/a",
+        "https://Verifier.Example:8443/b",
+    );
+    let request_object = jws(&header("ES256", &["leaf", "intermediate"]), &claims, &Key::of("leaf"));
+
+    let (request, _) = verify(CLIENT_ID, &request_object).unwrap();
+
+    let left = ["redirect_uri", "response_uri"]
+        .iter()
+        .filter(|parameter| request.body.extension.get(**parameter).is_some())
+        .count();
+    assert_eq!(left, 1, "the request still carries both");
+}
+
+#[test]
+fn a_good_redirect_uri_next_to_a_response_uri_on_another_host_is_refused() {
+    for response_uri in [
+        "https://attacker.example/b",
+        "https://verifier.example.attacker.example/b",
+        "https://verifier.example@attacker.example/b",
+        "https://192.0.2.1/b",
+    ] {
+        let claims = claims_with_both(CLIENT_ID, "https://verifier.example/a", response_uri);
+        let request_object = jws(&header("ES256", &["leaf", "intermediate"]), &claims, &Key::of("leaf"));
+        assert_refused(CLIENT_ID, &request_object, "is not the Client Identifier's DNS name");
+    }
+}
+
+#[test]
+fn a_good_response_uri_next_to_a_redirect_uri_on_another_host_is_refused() {
+    for redirect_uri in [
+        "https://attacker.example/a",
+        "https://verifier.example.attacker.example/a",
+        "https://verifier.example@attacker.example/a",
+        "urn:verifier.example",
+    ] {
+        let claims = claims_with_both(CLIENT_ID, redirect_uri, "https://verifier.example/b");
+        let request_object = jws(&header("ES256", &["leaf", "intermediate"]), &claims, &Key::of("leaf"));
+        assert_refused(CLIENT_ID, &request_object, "is not the Client Identifier's DNS name");
+    }
+}
+
+#[test]
+fn a_second_uri_that_is_no_uri_is_refused() {
+    for (redirect_uri, response_uri) in [
+        (json!("https://verifier.example/a"), json!(5)),
+        (json!("https://verifier.example/a"), json!("not a uri")),
+        (
+            json!(["https://verifier.example/a"]),
+            json!("https://verifier.example/b"),
+        ),
+    ] {
         let mut claims = claims(CLIENT_ID, RESPONSE_URI);
         let object = claims.as_object_mut().unwrap();
         object.remove("response_uri");
-        object.insert(first.to_string(), json!("https://verifier.example/a"));
-        object.insert(second.to_string(), json!("https://attacker.example/b"));
+        object.insert("redirect_uri".to_string(), redirect_uri);
+        object.insert("response_uri".to_string(), response_uri);
         let request_object = jws(&header("ES256", &["leaf", "intermediate"]), &claims, &Key::of("leaf"));
-        assert_refused(CLIENT_ID, &request_object, "both a `redirect_uri` and a `response_uri`");
+        assert!(verify(CLIENT_ID, &request_object).is_err(), "{claims}");
     }
+}
+
+#[test]
+fn both_uris_are_not_compared_for_a_trusted_client_or_a_hash() {
+    let claims = claims_with_both(CLIENT_ID, "https://other.example/a", "https://another.example/b");
+    let request_object = jws(&header("ES256", &["leaf", "intermediate"]), &claims, &Key::of("leaf"));
+    let trusting = trust().with_any_redirect_uri_for([CLIENT_ID]);
+    assert!(verify_request_object(CLIENT_ID, &request_object, &trusting, NOW).is_ok());
+
+    let client_id = hash_client_id("leaf");
+    let claims = claims_with_both(&client_id, "https://other.example/a", "https://another.example/b");
+    let request_object = jws(&header("ES256", &["leaf", "intermediate"]), &claims, &Key::of("leaf"));
+    assert!(verify(&client_id, &request_object).is_ok());
 }

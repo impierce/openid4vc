@@ -5,7 +5,7 @@
 //!
 //! Nothing panics, and an accepted Request Object is one its leaf certificate authenticates: the request names the
 //! Client Identifier, the leaf is the first certificate of the chain, an `x509_san_dns` name is a non-wildcard DNS name
-//! of the leaf and the host of the `redirect_uri` or `response_uri`, an `x509_hash` hash is the leaf's. Letting the
+//! of the leaf and the host of the `redirect_uri` and the `response_uri`, an `x509_hash` hash is the leaf's. Letting the
 //! client choose its `redirect_uri` never refuses what is accepted without.
 #![no_main]
 
@@ -63,6 +63,15 @@ fn check(client_id: &str, request_object: &str) {
                 matches!(request.body.uri.uri().host(), Some(url::Host::Domain(host)) if host.eq_ignore_ascii_case(name)),
                 "the response goes to the DNS name"
             );
+            for parameter in ["redirect_uri", "response_uri"] {
+                if let Some(value) = request.body.extension.get(parameter) {
+                    let uri = url::Url::parse(value.as_str().expect("a URI")).expect("a URI");
+                    assert!(
+                        matches!(uri.host(), Some(url::Host::Domain(host)) if host.eq_ignore_ascii_case(name)),
+                        "the other URI is on the DNS name too"
+                    );
+                }
+            }
         }
         X509ClientIdentifier::Hash(hash) => {
             assert_eq!(client_id, format!("x509_hash:{hash}"));

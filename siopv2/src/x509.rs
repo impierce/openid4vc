@@ -121,9 +121,11 @@ pub fn has_x509_prefix(client_id: &str) -> bool {
 /// 7. The Request Object is an authorization request whose `client_id` is `client_id`, prefix included (OpenID4VP 1.0,
 ///    Section 5.10.1), its `exp` is not past and its `nbf` not to come, as [`crate::Provider::validate_request`]
 ///    checks them. Its `iss` is ignored (OpenID4VP 1.0, Section 5).
-/// 8. It has a `redirect_uri` or a `response_uri`, not both (OpenID4VP 1.0, Section 5.1). `x509_san_dns`: the host of
-///    that URI is the DNS name, unless `trust` lets this Client Identifier choose another
-///    ([`X509Trust::with_any_redirect_uri_for`]). `x509_hash` puts no constraint on it.
+/// 8. `x509_san_dns`: the host of its `redirect_uri` or `response_uri` is the DNS name, and so is the host of the other
+///    one when the Request Object has both, unless `trust` lets this Client Identifier choose another
+///    ([`X509Trust::with_any_redirect_uri_for`]). `x509_hash` puts no constraint on them. A Request Object with both is
+///    not refused here, it is authenticated: refusing it (OpenID4VP 1.0, Section 5.1) is the caller's, which can send
+///    the error response to a URI the certificate covers.
 ///
 /// `client_metadata` is kept: "All Verifier metadata other than the public key MUST be obtained from the
 /// client_metadata parameter" (OpenID4VP 1.0, Section 5.9.3).
@@ -152,20 +154,13 @@ pub fn verify_request_object(
         .claims()
         .map_err(|_| anyhow!("The Request Object is not an authorization request."))?;
     ensure!(request.body.client_id == client_id, "Client id mismatch.");
-    // `uri` holds one of them; the other would be left among the parameters, unchecked.
-    ensure!(
-        ["redirect_uri", "response_uri"]
-            .iter()
-            .all(|parameter| request.body.extension.get(parameter).is_none()),
-        "The Request Object has both a `redirect_uri` and a `response_uri`."
-    );
     ensure_valid_at(&request.body.rfc7519_claims, now)?;
     let client = X509Client {
         identifier,
         certificate,
         chain,
     };
-    ensure_redirect_uri_allowed(&client, client_id, request.body.uri.uri(), trust)?;
+    ensure_redirect_uris_allowed(&client, client_id, &request, trust)?;
     Ok((request, client))
 }
 
@@ -286,18 +281,38 @@ fn x5c_chain(header: &identity_kit::jose::JwsHeader) -> Result<Vec<Vec<u8>>> {
 }
 
 /// Refuses a `redirect_uri` or `response_uri` on another host than the DNS name of an `x509_san_dns` client, unless
-/// `trust` lets that client choose.
-fn ensure_redirect_uri_allowed(client: &X509Client, client_id: &str, uri: &url::Url, trust: &X509Trust) -> Result<()> {
+/// `trust` lets that client choose. `request.body.uri` holds one of them; when the Request Object has both, the other
+/// is left among the parameters, and is held to the same rule.
+fn ensure_redirect_uris_allowed(
+    client: &X509Client,
+    client_id: &str,
+    request: &AuthorizationRequest<Object>,
+    trust: &X509Trust,
+) -> Result<()> {
     let X509ClientIdentifier::SanDns(name) = &client.identifier else {
         return Ok(());
     };
     if trust.any_redirect_uri.iter().any(|trusted| trusted == client_id) {
         return Ok(());
     }
+    let on_name =
+        |uri: &url::Url| matches!(uri.host(), Some(url::Host::Domain(host)) if host.eq_ignore_ascii_case(name));
     ensure!(
-        matches!(uri.host(), Some(url::Host::Domain(host)) if host.eq_ignore_ascii_case(name)),
+        on_name(request.body.uri.uri()),
         "The host of the Request Object's `redirect_uri` or `response_uri` is not the Client Identifier's DNS name."
     );
+    for parameter in ["redirect_uri", "response_uri"] {
+        if let Some(value) = request.body.extension.get(parameter) {
+            let uri = value
+                .as_str()
+                .and_then(|uri| url::Url::parse(uri).ok())
+                .ok_or_else(|| anyhow!("The Request Object's `{parameter}` is not a URI."))?;
+            ensure!(
+                on_name(&uri),
+                "The host of the Request Object's `{parameter}` is not the Client Identifier's DNS name."
+            );
+        }
+    }
     Ok(())
 }
 

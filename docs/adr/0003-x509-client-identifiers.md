@@ -50,7 +50,9 @@ already refuses Client Identifiers with these prefixes on that path (impierce/op
    the rules defined in Section 5.9", so the host of a `response_uri` (Response Mode `direct_post`
    and `direct_post.jwt`) has to be the DNS name as well. Only the host is compared, as "FQDN"
    says: any scheme, port and path. A Request Object with both a `redirect_uri` and a
-   `response_uri` is refused, so that no URI the rule did not check reaches the Wallet.
+   `response_uri` has both hosts compared, and is then returned: Section 5.1 forbids it, but that
+   is a malformed request, not an unauthenticated one, and the Wallet refuses it where it refuses
+   it for other prefixes, sending the error response to a URI the certificate covers.
 5. **Trusting a Client Identifier is a list.** `X509Trust::with_any_redirect_uri_for(client_ids)`
    names the Client Identifiers, prefix included and compared as written, that may choose another
    host. The Wallet decides how it establishes that trust; the certificate still has to
