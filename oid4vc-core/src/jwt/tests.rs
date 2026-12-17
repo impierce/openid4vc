@@ -1462,6 +1462,12 @@ async fn a_jwk_set_leaves_out_keys_with_values_out_of_range() {
         // A modulus of 2047 bits.
         rsa(&[&[0x7f][..], &[0xff; 255]].concat(), "AQAB"),
         rsa(&[0xff; 256], ""),
+        // An even modulus is no product of two primes of that size.
+        rsa(&[&[0x80][..], &[0x00; 255]].concat(), "AQAB"),
+        // An exponent that is even, or 1, with and without a leading zero byte.
+        rsa(&[0xff; 256], "AQAC"),
+        rsa(&[0xff; 256], "AQ"),
+        rsa(&[0xff; 256], "AAE"),
         json!({ "kty": "RSA", "n": "***", "e": "AQAB" }),
         json!({ "kty": "AKP", "alg": "ML-DSA-44", "pub": "***" }),
         json!({ "kty": "AKP", "alg": "ML-DSA-44", "pub": of(3) }),
@@ -1820,6 +1826,40 @@ fn rs256_jwks() -> JwkSet {
         }]
     }))
     .unwrap()
+}
+
+/// An RSA entry whose modulus or exponent is of no RSA key fits no JWT: next to the key that signed, a JWT without a
+/// `kid` is verified with that key, in a set that was read and in one built in code.
+#[test]
+fn an_rsa_entry_that_is_no_key_leaves_the_choice_of_the_key_as_it_is() {
+    let key = rs256_jwks().keys[0].clone();
+    let (modulus, _) = key.rsa_public_components().unwrap();
+    let even_modulus = [&modulus[..modulus.len() - 1], &[modulus[modulus.len() - 1] & 0xfe]].concat();
+    let n = URL_SAFE_NO_PAD.encode(&modulus);
+
+    for entry in [
+        json!({ "kty": "RSA", "n": URL_SAFE_NO_PAD.encode(even_modulus), "e": "AQAB" }),
+        json!({ "kty": "RSA", "n": n, "e": "AQAC" }),
+        json!({ "kty": "RSA", "n": n, "e": "AQ" }),
+    ] {
+        let read: JwkSet = serde_json::from_value(json!({ "keys": [entry, key] })).unwrap();
+        assert_eq!(read.keys, std::slice::from_ref(&key), "{entry}");
+
+        let built = JwkSet {
+            keys: vec![serde_json::from_value(entry.clone()).unwrap(), key.clone()],
+        };
+        let verifier = Permissive::default();
+        assert!(
+            decode_with_jwks::<Value>(RS256_JWT, &built, &[JwsAlgorithm::RS256], &verifier).is_ok(),
+            "{entry}"
+        );
+        assert_eq!(verifier.count(), 1);
+        #[cfg(feature = "rsa")]
+        assert!(
+            decode_with_jwks::<Value>(RS256_JWT, &built, &[JwsAlgorithm::RS256], &DefaultVerifier).is_ok(),
+            "{entry}"
+        );
+    }
 }
 
 #[cfg(feature = "rsa")]

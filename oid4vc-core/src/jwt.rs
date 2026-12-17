@@ -129,8 +129,8 @@ impl<'de> Deserialize<'de> for JwkSet {
 ///   its thumbprint is made of.
 /// - Their values are base64url and in the range of the type: a point of the curve for Ed25519, P-256 and, with the
 ///   `secp256k1` feature, secp256k1; 32 bytes for X25519; coordinates of the size of the curve for P-384, and for
-///   secp256k1 without the feature; an RSA modulus of at least 2048 bits with an exponent; an ML-DSA key of the
-///   length of the parameter set its `alg` names.
+///   secp256k1 without the feature; an odd RSA modulus of at least 2048 bits with an odd exponent of 3 or more; an
+///   ML-DSA key of the length of the parameter set its `alg` names.
 ///
 /// A key of a `kty` or a curve the library does not know, or an `AKP` key of an algorithm it does not know, has
 /// nothing it could be checked against and is taken as it is.
@@ -144,9 +144,9 @@ fn holds_a_public_key(key: &Jwk) -> bool {
         ("EC", Some("P-256")) => key.p256_public_bytes().is_ok(),
         ("EC", Some("secp256k1")) => holds_a_secp256k1_point(key),
         ("EC", Some("P-384")) => has_coordinates_of(key, 48),
-        ("RSA", _) => key
-            .rsa_public_components()
-            .is_ok_and(|(modulus, exponent)| has_2048_bits_or_more(&modulus) && !exponent.is_empty()),
+        ("RSA", _) => key.rsa_public_components().is_ok_and(|(modulus, exponent)| {
+            has_2048_bits_or_more(&modulus) && is_odd(&modulus) && is_odd(&exponent) && !is_one(&exponent)
+        }),
         ("AKP", _) => match key.alg().and_then(|algorithm| algorithm.parse::<JwsAlgorithm>().ok()) {
             Some(algorithm) => key
                 .pub_key()
@@ -187,6 +187,19 @@ fn has_2048_bits_or_more(modulus: &[u8]) -> bool {
         [most_significant, rest @ ..] => rest.len() > 255 || (rest.len() == 255 && *most_significant >= 0x80),
         [] => false,
     }
+}
+
+/// Whether the big-endian `number` is odd. An RSA modulus is a product of odd primes, and an RSA exponent has no
+/// factor in common with the even order it is inverted in: neither is even.
+fn is_odd(number: &[u8]) -> bool {
+    number
+        .last()
+        .is_some_and(|least_significant| least_significant & 1 == 1)
+}
+
+/// Whether the big-endian `number` is 1, leading zero bytes aside.
+fn is_one(number: &[u8]) -> bool {
+    matches!(number, [leading_zeros @ .., 1] if leading_zeros.iter().all(|byte| *byte == 0))
 }
 
 /// The `alg` values of RFC 7518, Section 3.2: a MAC with a secret both sides hold. No JWT of these protocols is
