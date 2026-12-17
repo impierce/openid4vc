@@ -98,19 +98,26 @@ fn round_trip(request: &AuthorizationRequest<Object>) {
     };
     let json = serde_json::to_string(request).expect("an accepted request serializes");
     let again = parse(&json);
-    // WHATWG URL parsing (`url`) is not idempotent for some `file:` URLs (see `authorization_request`): such a URL may
-    // change once, and its serialized form must then stay as it is.
-    let lowercase = json.to_ascii_lowercase();
-    if lowercase.contains("file:") || lowercase.contains("file%3a") {
-        let reserialized = serde_json::to_string(&again).expect("a parsed request serializes");
-        assert_eq!(
-            parse(&reserialized),
-            again,
-            "a reserialized request parses to the same request"
-        );
-    } else {
+    if request.body.uri.uri().scheme() != "file" {
         assert_eq!(again, *request, "an accepted request parses back from its JSON: {json}");
+        return;
     }
+    // WHATWG URL parsing (`url`) is not idempotent for some `file:` URLs (see `authorization_request`), and
+    // `request.body.uri` is the only URL of the request that is parsed: the extension keeps its `redirect_uri` and
+    // `response_uri` as JSON strings. A `file:` URL there may change once, then stays as it is; the rest of the
+    // request does not change.
+    let mut expected = request.clone();
+    expected.body.uri = again.body.uri.clone();
+    assert_eq!(
+        again, expected,
+        "an accepted request parses back from its JSON but its URL: {json}"
+    );
+    let reserialized = serde_json::to_string(&again).expect("a parsed request serializes");
+    assert_eq!(
+        parse(&reserialized),
+        again,
+        "a reserialized request parses to the same request"
+    );
 }
 
 fn check(client_id: &str, request_object: &str) {
