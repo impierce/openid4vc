@@ -1278,6 +1278,45 @@ fn write_fuzz_seeds() {
         signed_by(CLIENT_ID, "leaf"),
     )
     .unwrap();
+    // `S` and a payload: the target signs it with the key of `leaf`, with `leaf` and `intermediate` in `x5c`.
+    let with = |mut claims: Value, extra: Value| {
+        claims
+            .as_object_mut()
+            .unwrap()
+            .extend(extra.as_object().unwrap().clone());
+        claims
+    };
+    for (name, payload) in [
+        ("signed-x509-san-dns", claims(CLIENT_ID, RESPONSE_URI)),
+        (
+            "signed-x509-san-dns-exp-nbf",
+            with(
+                claims(CLIENT_ID, RESPONSE_URI),
+                json!({ "exp": NOW + 600, "nbf": NOW - 600 }),
+            ),
+        ),
+        (
+            "signed-x509-san-dns-both-uris",
+            claims_with_both(CLIENT_ID, "https://verifier.example/a", "https://verifier.example/b"),
+        ),
+        (
+            "signed-x509-san-dns-redirect-uri",
+            with(
+                claims(CLIENT_ID, RESPONSE_URI),
+                json!({ "response_mode": "fragment", "redirect_uri": "https://verifier.example/cb" }),
+            ),
+        ),
+        ("signed-x509-hash", claims(&hash, "https://elsewhere.example/post")),
+        (
+            "signed-x509-san-dns-http",
+            claims(CLIENT_ID, "http://verifier.example/post"),
+        ),
+    ] {
+        let payload = serde_json::to_vec(&payload).unwrap();
+        let mut seed = b"S".to_vec();
+        seed.extend_from_slice(&payload);
+        std::fs::write(format!("{seeds}/{name}.txt"), seed).unwrap();
+    }
 }
 
 /// The claims of [`claims`] with a `redirect_uri` and a `response_uri`, in this order.
