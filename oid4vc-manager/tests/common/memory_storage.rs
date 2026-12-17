@@ -7,7 +7,7 @@ use oid4vc_manager::storage::Storage;
 use oid4vci::{
     VerifiableCredentialJwt,
     authorization_response::AuthorizationResponse,
-    credential_issuer::credential_configurations_supported::CredentialConfigurationsSupportedObject,
+    credential_issuer::{ProofKey, credential_configurations_supported::CredentialConfigurationsSupportedObject},
     credential_offer::{AuthorizationCode, PreAuthorizedCode},
     credential_response::{CredentialResponse, CredentialResponseObject, CredentialResponseType},
     token_request::TokenRequest,
@@ -100,7 +100,7 @@ impl Storage for MemoryStorage {
         &self,
         access_token: String,
         credential_configuration_id: String,
-        subject_did: Url,
+        proof_key: ProofKey,
         issuer_did: Url,
         signer: SigningSubject,
     ) -> Option<CredentialResponse> {
@@ -112,7 +112,39 @@ impl Storage for MemoryStorage {
 
         let mut verifiable_credential: serde_json::Value = serde_json::from_reader(credential_json).unwrap();
         verifiable_credential["issuer"] = json!(issuer_did);
-        verifiable_credential["credentialSubject"]["id"] = json!(subject_did);
+
+        let credential = VerifiableCredentialJwt::builder()
+            .iss(issuer_did.clone())
+            .iat(0)
+            .exp(9999999999i64);
+        // The credential is bound to the key the proof was verified with: a key named by a DID URL through the DID it
+        // belongs to, in `sub` and `credentialSubject.id`; a key carried by value in a `cnf` claim (RFC 7800), as the
+        // credential has no identifier for it.
+        let claims = match proof_key {
+            ProofKey::Kid(did_url) => {
+                let did = did_url.split('#').next().unwrap().to_string();
+                verifiable_credential["credentialSubject"]["id"] = json!(did);
+                serde_json::to_value(
+                    credential
+                        .sub(did)
+                        .verifiable_credential(verifiable_credential)
+                        .build()
+                        .unwrap(),
+                )
+                .unwrap()
+            }
+            ProofKey::Jwk(jwk) => {
+                verifiable_credential["credentialSubject"]
+                    .as_object_mut()
+                    .unwrap()
+                    .remove("id");
+                let mut claims =
+                    serde_json::to_value(credential.verifiable_credential(verifiable_credential).build().unwrap())
+                        .unwrap();
+                claims["cnf"] = json!({ "jwk": jwk });
+                claims
+            }
+        };
 
         (access_token == ACCESS_TOKEN.clone()).then_some(CredentialResponse {
             credential: CredentialResponseType::Immediate {
@@ -121,14 +153,7 @@ impl Storage for MemoryStorage {
                         jwt::encode(
                             signer.clone(),
                             JwsHeader::new(JwsAlgorithm::EdDSA).with_typ("JWT"),
-                            VerifiableCredentialJwt::builder()
-                                .sub(subject_did.clone())
-                                .iss(issuer_did.clone())
-                                .iat(0)
-                                .exp(9999999999i64)
-                                .verifiable_credential(verifiable_credential)
-                                .build()
-                                .ok(),
+                            claims,
                             "did:key",
                         )
                         .await

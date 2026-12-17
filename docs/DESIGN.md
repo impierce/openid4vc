@@ -354,8 +354,10 @@ Thin, opinionated wrappers plus the only server in the workspace:
   `axum` `Server` with the routes `/.well-known/oauth-authorization-server`,
   `/.well-known/openid-credential-issuer`, `/credential_offer`, `/par`, `/authorize`, `/token`,
   `/credential`, `/notification`, plus an optional extension `Router`. `Storage` is the trait the
-  server reads everything from (configurations, codes, token and credential responses, state). The
-  server reads a request body of up to 2 MiB and answers `413 Payload Too Large` to a longer one; a
+  server reads everything from (configurations, codes, token and credential responses, state).
+  `Storage::get_credential_response` gets the `ProofKey` the first key proof of the Credential
+  Request was verified with, the key to bind the credential to; no claim of the proof, such as its
+  `iss`, names the holder. The server reads a request body of up to 2 MiB and answers `413 Payload Too Large` to a longer one; a
   Credential Request with a key proof that carries an ML-DSA-87 key is about 11 kB.
 - `methods::KeySubject` is the development `Subject`: `did:key` over an Ed25519 key in an
   identity-kit `KeyStore` (`InMemoryKeyStore` for `KeySubject::new`), signing through `KeySigner` or
