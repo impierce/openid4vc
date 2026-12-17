@@ -11,6 +11,7 @@ cargo-fuzz = true
 
 [dependencies]
 async-trait = "0.1"
+base64 = "0.23"
 futures = "0.3"
 identity-kit = { version = "0.7.0", default-features = false, features = ["did-key", "vc"] }
 jsonwebtoken = { version = "12.0", default-features = false, features = ["rust_crypto"] }
@@ -70,6 +71,13 @@ bench = false
 [[bin]]
 name = "vp_token_validation"
 path = "fuzz_targets/vp_token_validation.rs"
+test = false
+doc = false
+bench = false
+
+[[bin]]
+name = "x509_request_object"
+path = "fuzz_targets/x509_request_object.rs"
 test = false
 doc = false
 bench = false
