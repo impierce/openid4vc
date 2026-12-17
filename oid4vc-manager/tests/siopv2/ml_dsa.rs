@@ -190,10 +190,19 @@ async fn a_signature_presented_under_another_algorithm_is_refused() {
     let (es256_relying_party, es256_provider) = parties(JwsAlgorithm::ES256).await;
     // What is wrong with a JWT of the algorithm `claimed` when the key the verifying side resolves is one of
     // `resolved`: the key is not one of the algorithm, or it is and the signature is not one of the algorithm.
-    let refusal = |claimed: JwsAlgorithm, resolved: JwsAlgorithm| match (claimed, resolved) {
-        (JwsAlgorithm::ES256, JwsAlgorithm::ES256) => "signature is 3309 bytes, expected 64".to_string(),
-        (JwsAlgorithm::MlDsa65, JwsAlgorithm::MlDsa65) => "signature is 64 bytes, expected 3309".to_string(),
-        _ => format!("The key is not one {claimed} signs with."),
+    let refusals = |claimed: JwsAlgorithm, resolved: JwsAlgorithm| match (claimed, resolved) {
+        // An ML-DSA signature that starts with the tag of a DER SEQUENCE, as one in 256 does, is refused as DER.
+        (JwsAlgorithm::ES256, JwsAlgorithm::ES256) => vec![
+            "signature is 3309 bytes, expected 64".to_string(),
+            "ECDSA signature appears to be DER-encoded".to_string(),
+        ],
+        (JwsAlgorithm::MlDsa65, JwsAlgorithm::MlDsa65) => vec!["signature is 64 bytes, expected 3309".to_string()],
+        _ => vec![format!("The key is not one {claimed} signs with.")],
+    };
+    let is_refusal = |error: String, claimed: JwsAlgorithm, resolved: JwsAlgorithm| {
+        refusals(claimed, resolved)
+            .iter()
+            .any(|refusal| error.contains(refusal))
     };
 
     // The Request Object of the relying party.
@@ -230,7 +239,7 @@ async fn a_signature_presented_under_another_algorithm_is_refused() {
                 .await
                 .unwrap_err();
             assert!(
-                format!("{error:#}").contains(&refusal(claimed, resolved)),
+                is_refusal(format!("{error:#}"), claimed, resolved),
                 "{claimed} with a key of {resolved}: {error:#}"
             );
         }
@@ -279,7 +288,7 @@ async fn a_signature_presented_under_another_algorithm_is_refused() {
                 .await
                 .unwrap_err();
             assert!(
-                format!("{error:#}").contains(&refusal(claimed, resolved)),
+                is_refusal(format!("{error:#}"), claimed, resolved),
                 "{claimed} with a key of {resolved}: {error:#}"
             );
         }
