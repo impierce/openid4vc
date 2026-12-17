@@ -25,6 +25,7 @@ repository = "https://github.com/impierce/openid4vc"
 rust-version = "1.95"
 
 [workspace.dependencies]
+base64 = "0.23"
 chrono = "0.4"
 getset = "0.1"
 http = "1.3.1"
