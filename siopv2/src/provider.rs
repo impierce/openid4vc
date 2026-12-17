@@ -114,6 +114,11 @@ impl Provider {
     /// a Trust Chain to a Trust Anchor the caller trusts. The key is chosen as [`oid4vc_core::jwt::decode_with_jwks`]
     /// does; a `kid` is not resolved as a DID URL.
     ///
+    /// A Client Identifier that such keys cannot authenticate is refused before `keys_of` is called: one with the
+    /// `x509_san_dns:` or `x509_hash:` prefix (see [`Self::validate_request_with_x509`]), with the
+    /// `verifier_attestation:` prefix, or with the `redirect_uri:` prefix. Keys taken from the request itself, such as
+    /// the `jwks` of its `client_metadata`, authenticate nothing.
+    ///
     /// The Request Object is refused when its `exp` is past or its `nbf` is to come (both optional; without `exp`, it
     /// never expires). Its `iss` is
     /// ignored: "if it is present, the Wallet MUST ignore it" (OpenID4VP 1.0, Section 5). A request without a Request
@@ -140,6 +145,7 @@ impl Provider {
         );
         let mut authorization_request = self
             .validate_request_object(authorization_request, async |client_id, request_object| {
+                ensure_authenticated_by_keys(&client_id)?;
                 let jwks = keys_of(client_id.clone()).await?;
                 let claims: serde_json::Value = oid4vc_core::jwt::decode_with_jwks(&request_object, &jwks)?;
                 // The claims are left out of the error: they are the verifier's request.
@@ -408,10 +414,27 @@ fn ensure_not_federation(client_id: &str) -> Result<()> {
 fn ensure_not_x509(client_id: &str) -> Result<()> {
     anyhow::ensure!(
         !crate::x509::has_x509_prefix(client_id),
-        "A Client Identifier with an X.509 prefix is not authenticated by the key the `kid` names, nor without a \
-         signature: its Request Object is verified with the key of its certificate, see \
+        "A Client Identifier with an X.509 prefix is not authenticated by the key the `kid` names, by keys looked up \
+         for it, nor without a signature: its Request Object is verified with the key of its certificate, see \
          `Provider::validate_request_with_x509`."
     );
+    Ok(())
+}
+
+/// Refuses a Client Identifier that keys looked up for it cannot authenticate (see
+/// [`Provider::validate_request_with_keys`]): an X.509 prefix (the key of the certificate in the `x5c` header), the
+/// `verifier_attestation:` prefix (the `cnf` key of the attestation in the `jwt` header, which the lookup does not
+/// see) and the `redirect_uri:` prefix (requests "cannot be signed", OpenID4VP 1.0, Section 5.9.3).
+fn ensure_authenticated_by_keys(client_id: &str) -> Result<()> {
+    ensure_not_x509(client_id)?;
+    for prefix in ["verifier_attestation:", "redirect_uri:"] {
+        anyhow::ensure!(
+            !client_id.starts_with(prefix),
+            "A Client Identifier with the `{}` prefix is not authenticated by keys looked up for it; the Request \
+             Object is not processed.",
+            prefix.trim_end_matches(':')
+        );
+    }
     Ok(())
 }
 
@@ -777,6 +800,31 @@ mod tests {
         // Section 5.9.3): the caller puts the metadata of the Trust Chain in its place.
         assert_eq!(authorization_request.body.extension.get("client_metadata"), None);
         assert_eq!(authorization_request.body.extension["nonce"], "n-0S6_WzA2Mj");
+    }
+
+    #[tokio::test]
+    async fn keys_looked_up_do_not_authenticate_clients_authenticated_otherwise() {
+        // A caller taking the keys from the request itself (the `jwks` of its `client_metadata`) would otherwise
+        // authenticate `x509_san_dns:anything` with any key.
+        for (client_id, expected) in [
+            ("x509_san_dns:verifier.example", "X.509 prefix"),
+            ("x509_hash:Uvo3HtuIxuhC92rShpgqcT3YXwrqRxWEviRiA0OZszk", "X.509 prefix"),
+            ("verifier_attestation:verifier.example", "`verifier_attestation` prefix"),
+            ("redirect_uri:https://verifier.example/cb", "`redirect_uri` prefix"),
+        ] {
+            let (request_object, jwks) = federation_request_object(client_id).await;
+            let looked_up = std::sync::atomic::AtomicBool::new(false);
+            let error = provider()
+                .validate_request_with_keys(by_value(client_id, &request_object), async |_| {
+                    looked_up.store(true, std::sync::atomic::Ordering::SeqCst);
+                    Ok(jwks)
+                })
+                .await
+                .unwrap_err()
+                .to_string();
+            assert!(error.contains(expected), "{client_id}: {error}");
+            assert!(!looked_up.into_inner(), "{client_id}: keys looked up");
+        }
     }
 
     #[tokio::test]

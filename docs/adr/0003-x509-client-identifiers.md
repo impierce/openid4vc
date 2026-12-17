@@ -36,7 +36,9 @@ already refuses Client Identifiers with these prefixes on that path (impierce/op
    leaf that is neither a CA nor self-signed, at most ten certificates.
 2. **A separate entry point.** `Provider::validate_request_with_x509(request, &X509Trust)` verifies
    requests of these two prefixes and refuses every other prefix; `validate_request` refuses these
-   two, signed or not, so a caller cannot verify an X.509 client by accident without trust anchors.
+   two, signed or not, and so does `validate_request_with_keys`, whatever keys its caller looks up
+   (with `verifier_attestation:` and `redirect_uri:`, which looked-up keys cannot authenticate
+   either), so a caller cannot verify an X.509 client by accident without trust anchors.
    It returns the request and an `X509Client`: the DNS name or hash the certificate authenticated,
    the leaf certificate and the chain, for the Wallet to show and record. The verification itself is
    the pure function `x509::verify_request_object(client_id, request_object, &trust, now)`, which
