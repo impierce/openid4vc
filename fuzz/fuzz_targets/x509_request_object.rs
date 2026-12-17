@@ -13,7 +13,8 @@
 //! Client Identifier, the leaf is the first certificate of the chain, an `x509_san_dns` name is a non-wildcard DNS name
 //! of the leaf and the host of the `redirect_uri` and the `response_uri`, both `https`, an `x509_hash` hash is the
 //! leaf's, and the request has not expired and is valid already at the time of verification. Letting the client choose
-//! its `redirect_uri` and allowing plain `http` never refuse what is accepted without.
+//! its `redirect_uri` and allowing plain `http` never refuse what is accepted without. An accepted request parses back
+//! from its JSON to the same request.
 #![no_main]
 
 use std::sync::LazyLock;
@@ -21,6 +22,7 @@ use std::sync::LazyLock;
 use base64::Engine as _;
 use base64::engine::general_purpose::{STANDARD, URL_SAFE_NO_PAD};
 use libfuzzer_sys::fuzz_target;
+use oid4vc_core::authorization_request::{AuthorizationRequest, Object};
 use p256::ecdsa::SigningKey;
 use p256::ecdsa::signature::Signer as _;
 use p256::pkcs8::DecodePrivateKey as _;
@@ -89,6 +91,28 @@ fn is_https_on(uri: &url::Url, name: &str) -> bool {
     uri.scheme() == "https" && matches!(uri.host(), Some(url::Host::Domain(host)) if host.eq_ignore_ascii_case(name))
 }
 
+/// An accepted request serializes to JSON and parses back to the same request.
+fn round_trip(request: &AuthorizationRequest<Object>) {
+    let parse = |json: &str| -> AuthorizationRequest<Object> {
+        serde_json::from_str(json).unwrap_or_else(|error| panic!("a serialized request parses: {json}: {error}"))
+    };
+    let json = serde_json::to_string(request).expect("an accepted request serializes");
+    let again = parse(&json);
+    // WHATWG URL parsing (`url`) is not idempotent for some `file:` URLs (see `authorization_request`): such a URL may
+    // change once, and its serialized form must then stay as it is.
+    let lowercase = json.to_ascii_lowercase();
+    if lowercase.contains("file:") || lowercase.contains("file%3a") {
+        let reserialized = serde_json::to_string(&again).expect("a parsed request serializes");
+        assert_eq!(
+            parse(&reserialized),
+            again,
+            "a reserialized request parses to the same request"
+        );
+    } else {
+        assert_eq!(again, *request, "an accepted request parses back from its JSON: {json}");
+    }
+}
+
 fn check(client_id: &str, request_object: &str) {
     let _ = has_x509_prefix(client_id);
     let lenient = TRUST
@@ -107,6 +131,7 @@ fn check(client_id: &str, request_object: &str) {
     assert!(has_x509_prefix(client_id));
     assert_eq!(request.body.client_id, client_id);
     assert_eq!(client.certificate.der(), client.chain[0].as_slice());
+    round_trip(&request);
     let claims = &request.body.rfc7519_claims;
     assert!(claims.exp.is_none_or(|exp| exp > NOW), "an expired request is accepted");
     assert!(
