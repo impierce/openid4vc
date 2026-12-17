@@ -129,8 +129,8 @@ impl<'de> Deserialize<'de> for JwkSet {
 ///   its thumbprint is made of.
 /// - Their values are base64url and in the range of the type: a point of the curve for Ed25519, P-256 and, with the
 ///   `secp256k1` feature, secp256k1; 32 bytes for X25519; coordinates of the size of the curve for P-384, and for
-///   secp256k1 without the feature; an odd RSA modulus of at least 2048 bits with an odd exponent of 3 or more; an
-///   ML-DSA key of the length of the parameter set its `alg` names.
+///   secp256k1 without the feature; an odd RSA modulus of at least 2048 bits with an odd exponent from 3 to below
+///   the modulus (RFC 8017, Section 3.1); an ML-DSA key of the length of the parameter set its `alg` names.
 ///
 /// A key of a `kty` or a curve the library does not know, or an `AKP` key of an algorithm it does not know, has
 /// nothing it could be checked against and is taken as it is.
@@ -145,7 +145,11 @@ fn holds_a_public_key(key: &Jwk) -> bool {
         ("EC", Some("secp256k1")) => holds_a_secp256k1_point(key),
         ("EC", Some("P-384")) => has_coordinates_of(key, 48),
         ("RSA", _) => key.rsa_public_components().is_ok_and(|(modulus, exponent)| {
-            has_2048_bits_or_more(&modulus) && is_odd(&modulus) && is_odd(&exponent) && !is_one(&exponent)
+            has_2048_bits_or_more(&modulus)
+                && is_odd(&modulus)
+                && is_odd(&exponent)
+                && !is_one(&exponent)
+                && is_less_than(&exponent, &modulus)
         }),
         ("AKP", _) => match key.alg().and_then(|algorithm| algorithm.parse::<JwsAlgorithm>().ok()) {
             Some(algorithm) => key
@@ -200,6 +204,17 @@ fn is_odd(number: &[u8]) -> bool {
 /// Whether the big-endian `number` is 1, leading zero bytes aside.
 fn is_one(number: &[u8]) -> bool {
     matches!(number, [leading_zeros @ .., 1] if leading_zeros.iter().all(|byte| *byte == 0))
+}
+
+/// Whether the big-endian `number` is less than the big-endian `bound`, leading zero bytes aside.
+fn is_less_than(number: &[u8], bound: &[u8]) -> bool {
+    let (number, bound) = (without_leading_zeros(number), without_leading_zeros(bound));
+    (number.len(), number) < (bound.len(), bound)
+}
+
+fn without_leading_zeros(number: &[u8]) -> &[u8] {
+    let leading_zeros = number.iter().take_while(|byte| **byte == 0).count();
+    &number[leading_zeros..]
 }
 
 /// The `alg` values of RFC 7518, Section 3.2: a MAC with a secret both sides hold. No JWT of these protocols is
