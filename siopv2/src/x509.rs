@@ -217,6 +217,8 @@ impl<'a> ExpectedIdentifier<'a> {
     fn bind(self, certificate: &X509Certificate) -> Result<X509ClientIdentifier> {
         match self {
             Self::SanDns(name) => {
+                // `is_dns_name` already refused a name with `*`, so no wildcard SAN can equal it; the check stays as
+                // defence in depth, should that syntax check ever loosen.
                 ensure!(
                     certificate
                         .dns_names()
