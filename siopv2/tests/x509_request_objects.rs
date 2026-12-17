@@ -1331,7 +1331,7 @@ fn claims_with_both(client_id: &str, redirect_uri: &str, response_uri: &str) -> 
 
 #[test]
 fn a_request_object_with_both_uris_on_the_dns_name_is_authenticated() {
-    // Refusing it (OpenID4VP 1.0, Section 5.1: "When the response_uri parameter is present, the redirect_uri
+    // Refusing it (OpenID4VP 1.0, Section 8.2: "When the response_uri parameter is present, the redirect_uri
     // Authorization Request parameter MUST NOT be present") is the caller's, which can then send the error response
     // to a URI the certificate covers.
     let claims = claims_with_both(

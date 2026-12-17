@@ -37,7 +37,7 @@ pub const MAX_CERTIFICATE_LENGTH: usize = 64 * 1024;
 /// the redirect_uri value. If not, the FQDN of the redirect_uri value MUST match the Client Identifier without the
 /// prefix x509_san_dns:" (OpenID4VP 1.0, Section 5.9.3). [`Self::with_any_redirect_uri_for`] is that list. The same
 /// holds for a `response_uri`, which "MUST be a value that the client would be permitted to use as redirect_uri"
-/// (OpenID4VP 1.0, Section 5.1). These URLs have to be `https`: the Wallet sends the response "via an HTTPS
+/// (OpenID4VP 1.0, Section 8.2). These URLs have to be `https`: the Wallet sends the response "via an HTTPS
 /// connection" (OpenID4VP 1.0, Section 5.2). [`Self::allowing_plain_http`] lets a local development setup use `http`.
 #[derive(Clone, Debug)]
 pub struct X509Trust {
@@ -137,7 +137,7 @@ pub fn has_x509_prefix(client_id: &str) -> bool {
 ///    `http` too with [`X509Trust::allowing_plain_http`]) on the DNS name, and so is the other one when the Request
 ///    Object has both, unless `trust` lets this Client Identifier choose another
 ///    ([`X509Trust::with_any_redirect_uri_for`]). `x509_hash` puts no constraint on them. A Request Object with both is
-///    not refused here, it is authenticated: refusing it (OpenID4VP 1.0, Section 5.1) is the caller's, which can send
+///    not refused here, it is authenticated: refusing it (OpenID4VP 1.0, Section 8.2) is the caller's, which can send
 ///    the error response to a URI the certificate covers.
 ///
 /// `client_metadata` is kept: "All Verifier metadata other than the public key MUST be obtained from the
