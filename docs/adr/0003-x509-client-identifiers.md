@@ -90,5 +90,8 @@ already refuses Client Identifiers with these prefixes on that path (impierce/op
 - Revocation (CRL, OCSP) is not checked, as identity-kit does not; a Wallet that needs it checks
   the returned chain itself.
 - ES384 is not verified by identity-kit's `DefaultVerifier`, so a Verifier with a P-384 leaf is
-  refused until it is.
+  refused until it is. On the provider path, `jsonwebtoken::decode_header` reads the `typ` before
+  identity-kit decodes the JWS, and it refuses the algorithms it does not know, such as ES256K and
+  ML-DSA, which `DefaultVerifier` could otherwise verify; `x509::verify_request_object` called
+  directly has no such limit.
 - `verifier_attestation` is still unverified and refused on the `kid` path.
