@@ -94,4 +94,8 @@ already refuses Client Identifiers with these prefixes on that path (impierce/op
   identity-kit decodes the JWS, and it refuses the algorithms it does not know, such as ES256K and
   ML-DSA, which `DefaultVerifier` could otherwise verify; `x509::verify_request_object` called
   directly has no such limit.
+- `siopv2::x509` re-exports identity-kit's `X509Resolver`, `X509Certificate` and `X509Error`, and
+  `X509Trust::new` takes an `X509Resolver`: identity-kit is a public dependency of `siopv2`
+  (already in `PUBLIC_DEPENDENCIES`, `docs/RELEASE.md`), so an incompatible identity-kit update
+  needs a breaking `siopv2` release.
 - `verifier_attestation` is still unverified and refused on the `kid` path.
