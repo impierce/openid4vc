@@ -1743,6 +1743,7 @@ dependencies = [
  "rand 0.10.4",
  "reqwest",
  "reqwest-middleware",
+ "reqwest-retry",
  "serde",
  "serde_json",
  "serde_urlencoded",

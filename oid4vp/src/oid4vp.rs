@@ -63,7 +63,8 @@ impl Extension for OID4VP {
             // Fetch the client metadata from the given URI.
             ClientMetadataResource::ClientMetadataUri(client_metadata_uri) => {
                 let metadata: serde_json::Value =
-                    oid4vc_core::read_json(client.get(client_metadata_uri).send().await?).await?;
+                    oid4vc_core::read_json(oid4vc_core::send_without_url(client.get(client_metadata_uri)).await?)
+                        .await?;
                 ClientMetadataResource::from_metadata(metadata)?
             }
             client_metadata => client_metadata.clone(),
@@ -106,7 +107,8 @@ impl Extension for OID4VP {
         let client_metadata = match &authorization_request.client_metadata {
             ClientMetadataResource::ClientMetadataUri(client_metadata_uri) => {
                 let metadata: serde_json::Value =
-                    oid4vc_core::read_json(client.get(client_metadata_uri).send().await?).await?;
+                    oid4vc_core::read_json(oid4vc_core::send_without_url(client.get(client_metadata_uri)).await?)
+                        .await?;
                 ClientMetadataResource::from_metadata(metadata)?
             }
             client_metadata => client_metadata.clone(),

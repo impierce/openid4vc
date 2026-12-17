@@ -333,7 +333,10 @@ Thin, opinionated wrappers plus the only server in the workspace:
   application with a policy of its own (pinned roots, a test CA or local endpoints in development, a
   proxy) gives its `reqwest::Client` to `Wallet::with_http_client` and `Provider::with_http_client` (or
   `ProviderManager::with_http_client`), and the protections are then its own. The `Provider` hands its
-  client to the `Extension` functions that fetch `client_metadata_uri`.
+  client to the `Extension` functions that fetch `client_metadata_uri`. A `request_uri`,
+  `credential_offer_uri` or `client_metadata_uri` gives access to what it points at, so a failed fetch
+  of one, and a failed body read, is reported without the URL (`send_without_url`,
+  `error_without_url`): at most the host is named.
 - **Errors**: `thiserror` enums where the type is new (`VpTokenValidationError`,
   `DcqlQueryError`, `OID4VCError<T>`); `anyhow::Result` on most older APIs (see Known gaps).
 - **Tracing**: `tracing` spans and events on the public entry points (`#[tracing::instrument]`).

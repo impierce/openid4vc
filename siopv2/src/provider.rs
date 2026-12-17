@@ -1,5 +1,5 @@
 use crate::x509::{X509Client, X509Trust};
-use anyhow::Result;
+use anyhow::{Context as _, Result};
 use jsonwebtoken::{Algorithm, jwk::JwkSet};
 use oid4vc_core::utils::form_urlencoded::to_form_urlencoded_string;
 use oid4vc_core::{
@@ -213,12 +213,11 @@ impl Provider {
         } else if let Ok(authorization_request) = AuthorizationRequest::<ByReference>::from_str(&authorization_request)
         {
             let client_id = authorization_request.body.client_id().clone();
-            let builder = self.client.get(authorization_request.body.request_uri.clone());
             // The `request_uri` is left out of the error: it gives access to the request.
-            let response = builder.send().await.map_err(|error| match error {
-                reqwest_middleware::Error::Reqwest(error) => anyhow::Error::new(error.without_url()),
-                reqwest_middleware::Error::Middleware(error) => error,
-            })?;
+            let response =
+                oid4vc_core::send_without_url(self.client.get(authorization_request.body.request_uri.clone()))
+                    .await
+                    .context("Could not fetch the Request Object")?;
             (client_id, oid4vc_core::read_text(response).await?)
         } else {
             return Err(anyhow::anyhow!("Invalid SIOPv2 authorization request format."));
@@ -722,6 +721,31 @@ mod tests {
             encoded(client_id),
             encoded(request_object)
         )
+    }
+
+    #[tokio::test]
+    async fn a_request_uri_that_cannot_be_fetched_is_left_out_of_the_error() {
+        const SECRET: &str = "s3cr3t-request-handle";
+        // A builder error (the default client speaks HTTPS only) and an address `PublicHosts` refuses, both after the
+        // retry middleware.
+        for (request_uri, cause) in [
+            (
+                format!("http://verifier.example/request/{SECRET}?token={SECRET}"),
+                "URL scheme is not allowed",
+            ),
+            (
+                format!("https://127.0.0.1/request/{SECRET}?token={SECRET}"),
+                "`127.0.0.1` is not a public address",
+            ),
+        ] {
+            let request = format!("openid://?client_id=did:test:123&request_uri={}", encoded(&request_uri));
+            let error = format!("{:#}", provider().validate_request(request).await.unwrap_err());
+            assert!(error.starts_with("Could not fetch the Request Object"), "{error}");
+            assert!(error.contains(cause), "{error}");
+            for part in [SECRET, "token=", "/request/", "for url"] {
+                assert!(!error.contains(part), "{part:?} in {error}");
+            }
+        }
     }
 
     fn provider() -> Provider {
