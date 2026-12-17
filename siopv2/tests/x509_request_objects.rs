@@ -8,6 +8,7 @@ use base64::{
 };
 use ed25519_dalek::Signer as _;
 use oid4vc_core::{
+    authentication::subject::SigningSubject,
     authorization_request::{AuthorizationRequest, Object},
     jwt::{DefaultVerifier, JwsAlgorithm},
     test_utils::{TEST_KEYPAIR, TestSubject, WithVerifier},
@@ -506,6 +507,44 @@ async fn the_provider_takes_a_request_object_under_its_algorithms_and_verifies_i
         .with_request_object_algorithms(vec![JwsAlgorithm::ES256]);
     provider.validate_request_with_x509(request, &trust()).await.unwrap();
     assert_eq!(wallet.verifier.count(), 1);
+}
+
+#[tokio::test]
+async fn the_provider_takes_a_request_object_signed_with_one_of_its_request_object_algorithms() {
+    let request_object = jws(
+        &header("ES256", &["leaf", "intermediate"]),
+        &claims(CLIENT_ID, RESPONSE_URI),
+        &Key::of("leaf"),
+    );
+    let subject: SigningSubject =
+        Arc::new(TestSubject::new("did:test:123".to_string(), "did:test:123#key_id".to_string()).unwrap());
+    let provider = |supported: Vec<JwsAlgorithm>| Provider::new(subject.clone(), vec!["did:test"], supported).unwrap();
+
+    for provider in [
+        provider(vec![JwsAlgorithm::EdDSA]),
+        provider(vec![]),
+        provider(vec![JwsAlgorithm::ES256]).with_request_object_algorithms(vec![JwsAlgorithm::EdDSA]),
+    ] {
+        let error = provider
+            .validate_request_with_x509(by_value(CLIENT_ID, &request_object), &trust())
+            .await
+            .unwrap_err();
+        assert_eq!(
+            format!("{error:#}"),
+            "A Request Object signed with ES256 is not accepted here."
+        );
+    }
+
+    // The controls: taken, the same Request Object is valid.
+    for provider in [
+        provider(vec![JwsAlgorithm::ES256]),
+        provider(vec![JwsAlgorithm::EdDSA]).with_request_object_algorithms(vec![JwsAlgorithm::ES256]),
+    ] {
+        provider
+            .validate_request_with_x509(by_value(CLIENT_ID, &request_object), &trust())
+            .await
+            .unwrap();
+    }
 }
 
 #[tokio::test]
