@@ -15,6 +15,7 @@ output. Every wire type should round-trip the examples the specification gives f
 | `oid4vci` | `oid4vci/tests/examples/`          | credential offers, authorization details, issuer metadata, per format    |
 | `oid4vp`  | `oid4vp/tests/examples/`           | `query_lang/` (DCQL), `request/`, `client_metadata/`, `credentials/`     |
 | `siopv2`  | inline in `siopv2/src/*/tests`     | authorization requests and ID tokens                                     |
+| `oid4vc-core` | `oid4vc-core/tests/examples/` | keys and signed JWS of RFC 9964 (ML-DSA), read by the tests of `jwt` |
 | flows     | `oid4vc-manager/tests/common/`     | credential configurations and credentials used by the end-to-end tests   |
 
 One JSON file per example, named after what it holds: `credential_offer_pre-authz_code.json`,

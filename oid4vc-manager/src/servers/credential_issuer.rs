@@ -4,7 +4,7 @@ use crate::{managers::credential_issuer::CredentialIssuerManager, storage::Stora
 use anyhow::Result;
 use axum::{
     Form, Json, Router,
-    extract::{RawForm, State},
+    extract::{DefaultBodyLimit, RawForm, State},
     http::{Method, StatusCode, header::CONTENT_TYPE},
     response::{AppendHeaders, IntoResponse},
     routing::{get, post},
@@ -22,6 +22,11 @@ use tower_http::cors::AllowOrigin;
 // TODO: everything in this file is only used for testing purposes, so it should be moved to a test module.
 
 pub const TEST_PRE_AUTHORIZED_SUBJECT_DID: &str = "did:example:pre-authorized-subject";
+
+/// The largest request body an endpoint reads, in bytes: 2 MiB, which is what `axum` reads when no limit is set. A
+/// longer request is answered with `413 Payload Too Large`. A Credential Request whose key proof carries an ML-DSA-87
+/// key, the largest there is here, is about 11 kB.
+const MAX_REQUEST_BODY: usize = 2 * 1024 * 1024;
 
 pub struct Server<S>
 where
@@ -72,6 +77,7 @@ impl<S: Storage + Clone + 'static> Server<S> {
             .route("/credential", post(credential))
             .route("/notification", post(notification))
             .merge(extension.unwrap_or_default())
+            .layer(DefaultBodyLimit::max(MAX_REQUEST_BODY))
             .layer(
                 tower_http::cors::CorsLayer::new()
                     .allow_methods([Method::GET, Method::POST])
@@ -215,7 +221,8 @@ async fn credential<S: Storage>(
     };
 
     // The proofs are validated for the Credential Configuration asked for: one that binds to a JWK takes a proof
-    // that names its key by `jwk`. They have to be signed with an algorithm this issuer takes key proofs in.
+    // that names its key by `jwk`, an Ed25519, a P-256 or an ML-DSA key. They have to be signed with an algorithm
+    // this issuer takes key proofs in.
     let validated_proofs = match credential_issuer_manager
         .credential_issuer
         .validate_proofs_for_configuration(

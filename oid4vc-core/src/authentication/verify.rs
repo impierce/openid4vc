@@ -7,7 +7,7 @@ use identity_kit::jose::{DefaultVerifier, Jwk, JwsVerifier};
 pub trait Verify: Send + Sync {
     /// The public key `kid` names, as a JWK: an `OKP` key for `EdDSA`, an `EC` key for `ES256`, an `AKP` key with its
     /// `alg` for ML-DSA (RFC 9964). [`jwt::public_jwk`](crate::jwt::public_jwk) makes one from the bytes of an
-    /// Ed25519 or a P-256 key.
+    /// Ed25519, a P-256 or an ML-DSA key.
     async fn public_key(&self, kid: &str) -> Result<Jwk>;
 
     /// What verifies a signature with a key of [`public_key`](Self::public_key): identity-kit's [`DefaultVerifier`]

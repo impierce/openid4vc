@@ -29,8 +29,9 @@ pub struct CredentialIssuer {
 pub enum ProofKey {
     /// Named by the proof's `kid` header: a key identifier, such as a DID URL.
     Kid(String),
-    /// Carried in the proof's `jwk` header, with the public members of its type only (`kty`, `crv`, `x` and, for
-    /// P-256, `y`): two proofs made with the same key give the same `ProofKey`, whatever else their `jwk` held.
+    /// Carried in the proof's `jwk` header, with the public members of its type only: `kty`, `crv`, `x` and, for
+    /// P-256, `y`; `kty`, `alg` and `pub` for an ML-DSA key, which is an `AKP` key (RFC 9964). Two proofs made with
+    /// the same key give the same `ProofKey`, whatever else their `jwk` held.
     Jwk(Box<Jwk>),
 }
 
@@ -74,7 +75,9 @@ impl CredentialIssuer {
     ///   [`CredentialIssuer::validate_proofs`].
     /// - A proof that names its key by value (a `jwk` header and no `kid`) is verified with that key, and only when
     ///   `cryptographic_binding_methods_supported` of this Credential Configuration has `jwk`. For any other
-    ///   configuration it is refused, also when another configuration of this Credential Issuer binds to `jwk`.
+    ///   configuration it is refused, also when another configuration of this Credential Issuer binds to `jwk`. The
+    ///   key is an Ed25519, a P-256 or an ML-DSA key ([`jwt::JWK_ALGORITHMS`]); an ML-DSA key has to be an `AKP` key
+    ///   of the parameter set the proof is signed with ([`jwt::decode_with_jwk`]).
     ///
     /// Either kind has to be a key proof as OpenID4VCI 1.0, Appendix F.1 defines it:
     /// - its `typ` is `openid4vci-proof+jwt`, and it has no `crit` header;
@@ -286,14 +289,22 @@ mod tests {
         Arc::new(KeyStoreSubject::new("did:test:123", "key-1", algorithm).await.unwrap())
     }
 
-    /// The key of `subject` as a `jwk` header carries it.
+    const ML_DSA: [JwsAlgorithm; 3] = [JwsAlgorithm::MlDsa44, JwsAlgorithm::MlDsa65, JwsAlgorithm::MlDsa87];
+
+    /// The key of `subject` as a `jwk` header carries it: for an ML-DSA key, an `AKP` key with `kty`, `alg` and `pub`
+    /// (RFC 9964, Section 3).
     fn jwk_of(subject: &KeyStoreSubject) -> Jwk {
         let key = subject.public_jwk();
         match subject.algorithm() {
-            JwsAlgorithm::EdDSA => jwt::public_jwk(&key.ed25519_public_bytes().unwrap(), JwsAlgorithm::EdDSA),
-            _ => jwt::public_jwk(&key.p256_public_bytes().unwrap(), JwsAlgorithm::ES256),
+            JwsAlgorithm::EdDSA => jwt::public_jwk(&key.ed25519_public_bytes().unwrap(), JwsAlgorithm::EdDSA).unwrap(),
+            JwsAlgorithm::ES256 => jwt::public_jwk(&key.p256_public_bytes().unwrap(), JwsAlgorithm::ES256).unwrap(),
+            algorithm => serde_json::from_value(serde_json::json!({
+                "kty": "AKP",
+                "alg": algorithm.as_str(),
+                "pub": key.pub_key().unwrap()
+            }))
+            .unwrap(),
         }
-        .unwrap()
     }
 
     /// A proof `subject` signs that names its key by `kid`. The header is the one of a key proof followed by
@@ -345,15 +356,21 @@ mod tests {
     #[tokio::test]
     async fn proofs_made_with_the_same_key_give_the_same_proof_key_whatever_else_their_jwk_holds() {
         let credential_issuer = credential_issuer_listing(None);
-        for algorithm in [JwsAlgorithm::EdDSA, JwsAlgorithm::ES256] {
+        for algorithm in jwt::JWK_ALGORITHMS {
             let subject = wallet(algorithm).await;
             let key = ProofKey::Jwk(Box::new(jwk_of(&subject)));
+            // The `alg` of an `AKP` key is a member of its type: it is the algorithm of the proof.
+            let another_alg = if ML_DSA.contains(&algorithm) {
+                algorithm.as_str()
+            } else {
+                "RS256"
+            };
 
             for jwk_members in [
                 serde_json::json!({}),
                 serde_json::json!({ "kid": "did:example:someone-else#key-1" }),
                 serde_json::json!({ "use": "sig", "alg": algorithm.as_str(), "key_ops": ["verify"] }),
-                serde_json::json!({ "use": "enc", "alg": "RS256", "key_ops": ["encrypt"] }),
+                serde_json::json!({ "use": "enc", "alg": another_alg, "key_ops": ["encrypt"] }),
                 serde_json::json!({ "x5c": ["MIIB"], "a_member_of_its_own": true }),
             ] {
                 let proofs = jwk_proof(&subject, jwk_members.clone(), "").await;
@@ -499,46 +516,48 @@ mod tests {
     #[tokio::test]
     async fn a_proof_names_its_key_in_one_header_only() {
         let credential_issuer = credential_issuer_listing(None);
-        let subject = wallet(JwsAlgorithm::EdDSA).await;
-        let validate = async |proofs: Proofs| {
-            credential_issuer
-                .validate_proofs_for_configuration(proofs, Validator::Subject(subject.clone()), "Any", ALL)
-                .await
-        };
-        let jwk = serde_json::to_string(&jwk_of(&subject)).unwrap();
+        for algorithm in [JwsAlgorithm::EdDSA, JwsAlgorithm::MlDsa65] {
+            let subject = wallet(algorithm).await;
+            let validate = async |proofs: Proofs| {
+                credential_issuer
+                    .validate_proofs_for_configuration(proofs, Validator::Subject(subject.clone()), "Any", ALL)
+                    .await
+            };
+            let jwk = serde_json::to_string(&jwk_of(&subject)).unwrap();
 
-        // The controls: the same proofs with a `kid` only, and with a `jwk` only, are valid.
-        assert!(validate(kid_proof(&subject, "", CLAIMS).await).await.is_ok());
-        assert!(
-            validate(jwk_proof(&subject, serde_json::json!({}), "").await)
-                .await
-                .is_ok()
-        );
-
-        // Each is signed correctly. A header that is there with the value `null` is there.
-        for proofs in [
-            kid_proof(&subject, &format!(r#","jwk":{jwk}"#), CLAIMS).await,
-            kid_proof(&subject, r#","x5c":["MIIB"]"#, CLAIMS).await,
-            kid_proof(&subject, r#","jwk":null"#, CLAIMS).await,
-            kid_proof(&subject, r#","x5c":null"#, CLAIMS).await,
-            jwk_proof(&subject, serde_json::json!({}), r#","kid":null"#).await,
-            jwk_proof(&subject, serde_json::json!({}), r#","x5c":["MIIB"]"#).await,
-            jwk_proof(&subject, serde_json::json!({}), r#","x5c":null"#).await,
-        ] {
-            let error = validate(proofs).await.unwrap_err();
-            assert_eq!(
-                error.to_string(),
-                "A key proof has to name its key in one of `kid`, `jwk` and `x5c` only"
+            // The controls: the same proofs with a `kid` only, and with a `jwk` only, are valid.
+            assert!(validate(kid_proof(&subject, "", CLAIMS).await).await.is_ok());
+            assert!(
+                validate(jwk_proof(&subject, serde_json::json!({}), "").await)
+                    .await
+                    .is_ok()
             );
-        }
 
-        // A proof that names its key by `x5c` alone has no key these functions verify with.
-        let header = r#"{"alg":"EdDSA","typ":"openid4vci-proof+jwt","x5c":["MIIB"]}"#;
-        let with_x5c_only = Proofs {
-            jwt: vec![subject.sign_text(header, CLAIMS).await.unwrap()],
-        };
-        let error = validate(with_x5c_only).await.unwrap_err();
-        assert_eq!(error.to_string(), "No key identifier found in the header.");
+            // Each is signed correctly. A header that is there with the value `null` is there.
+            for proofs in [
+                kid_proof(&subject, &format!(r#","jwk":{jwk}"#), CLAIMS).await,
+                kid_proof(&subject, r#","x5c":["MIIB"]"#, CLAIMS).await,
+                kid_proof(&subject, r#","jwk":null"#, CLAIMS).await,
+                kid_proof(&subject, r#","x5c":null"#, CLAIMS).await,
+                jwk_proof(&subject, serde_json::json!({}), r#","kid":null"#).await,
+                jwk_proof(&subject, serde_json::json!({}), r#","x5c":["MIIB"]"#).await,
+                jwk_proof(&subject, serde_json::json!({}), r#","x5c":null"#).await,
+            ] {
+                let error = validate(proofs).await.unwrap_err();
+                assert_eq!(
+                    error.to_string(),
+                    "A key proof has to name its key in one of `kid`, `jwk` and `x5c` only"
+                );
+            }
+
+            // A proof that names its key by `x5c` alone has no key these functions verify with.
+            let header = format!(r#"{{"alg":"{algorithm}","typ":"openid4vci-proof+jwt","x5c":["MIIB"]}}"#);
+            let with_x5c_only = Proofs {
+                jwt: vec![subject.sign_text(&header, CLAIMS).await.unwrap()],
+            };
+            let error = validate(with_x5c_only).await.unwrap_err();
+            assert_eq!(error.to_string(), "No key identifier found in the header.");
+        }
     }
 
     #[tokio::test]
@@ -952,24 +971,223 @@ mod tests {
         }
     }
 
-    /// The key of an ML-DSA proof is named by `kid`: it has no `jwk` form here.
-    #[tokio::test]
-    async fn a_jwk_proof_is_not_built_with_ml_dsa() {
-        let subject = KeyStoreSubject::new("did:test:123", "key-1", JwsAlgorithm::MlDsa65)
-            .await
-            .unwrap();
-        let error = Proof::builder()
+    /// The `jwk` proof a wallet with a key for `algorithm` builds.
+    async fn jwk_proof_signed_with(algorithm: JwsAlgorithm) -> (Arc<KeyStoreSubject>, Proofs) {
+        let subject = wallet(algorithm).await;
+        let Proof::Jwt { jwt } = Proof::builder()
             .proof_type(ProofType::Jwt)
-            .algorithm(JwsAlgorithm::MlDsa65)
-            .signer(Arc::new(subject))
+            .algorithm(algorithm)
+            .signer(subject.clone())
             .subject_syntax_type("did:test")
             .key_reference(ProofKeyReference::Jwk)
             .aud("https://credential-issuer.example.com")
             .iat(1_701_960_444)
+            .nonce("LarRGSbmUPYtRYO6BQ4yn8")
             .build()
             .await
-            .unwrap_err();
-        assert!(error.to_string().contains("Unsupported algorithm ML-DSA-65"), "{error}");
+            .unwrap();
+        (subject, Proofs { jwt: vec![jwt] })
+    }
+
+    /// A wallet whose key is an ML-DSA key proves it by value: the proof carries the `AKP` key (RFC 9964), and the
+    /// Credential Issuer needs no way to resolve it.
+    #[tokio::test]
+    async fn a_jwk_proof_signed_with_ml_dsa_is_valid_for_a_configuration_taking_it() {
+        for algorithm in ML_DSA {
+            let (subject, proofs) = jwk_proof_signed_with(algorithm).await;
+            let key = jwk_of(&subject);
+            let header = serde_json::to_value(jwt::decode_header(&proofs.jwt[0]).unwrap()).unwrap();
+            assert_eq!(
+                header,
+                serde_json::json!({
+                    "alg": algorithm.as_str(),
+                    "typ": "openid4vci-proof+jwt",
+                    "jwk": { "kty": "AKP", "alg": algorithm.as_str(), "pub": key.pub_key().unwrap() }
+                })
+            );
+            let accepted = [JwsAlgorithm::EdDSA, algorithm];
+            let validate = async |listed: Option<&[&str]>, accepted: &[JwsAlgorithm]| {
+                credential_issuer_listing(listed)
+                    .validate_proofs_for_configuration(proofs.clone(), validator(), "Any", accepted)
+                    .await
+            };
+
+            // The validator resolves no key of the wallet: the proof is verified with the key it carries.
+            let validated = validate(Some(&["EdDSA", algorithm.as_str()]), &accepted).await.unwrap();
+            assert_eq!(validated.len(), 1, "{algorithm}");
+            assert_eq!(validated[0].key, ProofKey::Jwk(Box::new(key.clone())));
+            assert_eq!(
+                validated[0].proof_of_possession.nonce.as_deref(),
+                Some("LarRGSbmUPYtRYO6BQ4yn8")
+            );
+            // The same key every time, with the thumbprint of the key the wallet holds.
+            let ProofKey::Jwk(proof_key) = &validated[0].key else {
+                unreachable!()
+            };
+            assert_eq!(
+                proof_key.thumbprint_sha256().unwrap(),
+                subject.public_jwk().thumbprint_sha256().unwrap()
+            );
+
+            // For a configuration that lists none, what the issuer accepts decides.
+            assert!(validate(None, &accepted).await.is_ok(), "{algorithm}");
+
+            // Not listed by the configuration, or not accepted by the issuer: EdDSA and ES256 only, the other
+            // parameter sets only, or nothing.
+            let not_taken = format!("The Credential Configuration `Any` takes no key proof signed with {algorithm}");
+            let others: Vec<JwsAlgorithm> = ALL.iter().copied().filter(|other| *other != algorithm).collect();
+            let other_names: Vec<&str> = others.iter().map(|other| other.as_str()).collect();
+            for (listed, accepted) in [
+                (Some(&["EdDSA", "ES256"][..]), &accepted[..]),
+                (Some(&other_names[..]), ALL),
+                (Some(&[][..]), ALL),
+                (
+                    Some(&[algorithm.as_str()][..]),
+                    &[JwsAlgorithm::EdDSA, JwsAlgorithm::ES256][..],
+                ),
+                (Some(&[algorithm.as_str()][..]), &others[..]),
+                (None, &others[..]),
+                (None, &[][..]),
+            ] {
+                let error = validate(listed, accepted).await.unwrap_err();
+                assert_eq!(error.to_string(), not_taken, "{listed:?}, {accepted:?}");
+            }
+
+            // A configuration that binds to identifiers only takes no `jwk` proof, whatever its algorithm.
+            let error = credential_issuer_binding(&[("Any", &["did:test"])])
+                .validate_proofs_for_configuration(proofs.clone(), validator(), "Any", &accepted)
+                .await
+                .unwrap_err();
+            assert!(error.to_string().contains("does not bind to a JWK"), "{error}");
+
+            // `validate_proofs` is for `kid` proofs.
+            let error = credential_issuer_listing(None)
+                .validate_proofs(proofs.clone(), validator(), &accepted)
+                .await
+                .unwrap_err();
+            assert_eq!(error.to_string(), "No key identifier found in the header.");
+        }
+    }
+
+    #[tokio::test]
+    async fn a_jwk_proof_with_an_ml_dsa_key_that_is_not_of_its_algorithm_is_refused() {
+        let credential_issuer = credential_issuer_listing(None);
+        let classical = wallet(JwsAlgorithm::EdDSA).await;
+        let classical_key = serde_json::to_value(jwk_of(&classical)).unwrap();
+
+        for (index, algorithm) in ML_DSA.into_iter().enumerate() {
+            let subject = wallet(algorithm).await;
+            let another_set = ML_DSA[(index + 1) % ML_DSA.len()];
+            let key_of_another_set = jwk_of(wallet(another_set).await.as_ref());
+            // The issuer verifies with a verifier that counts: a key that is refused never reaches it.
+            let issuer = KeyStoreSubject::new("did:test:issuer", "key-1", JwsAlgorithm::EdDSA)
+                .await
+                .unwrap();
+            let issuer = Arc::new(WithVerifier::new(issuer));
+            let refusal = async |subject: &KeyStoreSubject, jwk_members: serde_json::Value| {
+                credential_issuer
+                    .validate_proofs_for_configuration(
+                        jwk_proof(subject, jwk_members.clone(), "").await,
+                        Validator::Subject(issuer.clone()),
+                        "Any",
+                        ALL,
+                    )
+                    .await
+                    .err()
+                    .unwrap_or_else(|| panic!("{algorithm}: a proof with {jwk_members} in its key is valid"))
+                    .to_string()
+            };
+
+            // The control: the same proof with the key as it is.
+            let valid = credential_issuer
+                .validate_proofs_for_configuration(
+                    jwk_proof(&subject, serde_json::json!({}), "").await,
+                    Validator::Subject(issuer.clone()),
+                    "Any",
+                    ALL,
+                )
+                .await;
+            assert!(valid.is_ok(), "{algorithm}");
+            assert_eq!(issuer.verifier.count(), 1);
+
+            // Each proof is signed correctly by the key whose `pub` it carries, or started from.
+            let public_key = jwk_of(&subject).pub_key().unwrap().to_string();
+            let not_of_the_algorithm = format!("The `jwk` in the header is not a key {algorithm} signs with");
+            for jwk_members in [
+                // An `AKP` key is one of the parameter set its `alg` names (RFC 9964, Section 3).
+                serde_json::json!({ "alg": another_set.as_str() }),
+                serde_json::json!({ "alg": "ES256" }),
+                serde_json::json!({ "alg": null }),
+                // Three bytes short and three bytes long, and a key of another parameter set under this `alg`.
+                serde_json::json!({ "pub": &public_key[4..] }),
+                serde_json::json!({ "pub": format!("AAAA{public_key}") }),
+                serde_json::json!({ "pub": key_of_another_set.pub_key().unwrap() }),
+                serde_json::json!({ "pub": "" }),
+                // The key of another parameter set as it is.
+                serde_json::to_value(&key_of_another_set).unwrap(),
+                // Another type of key, also with what an `AKP` key has.
+                serde_json::json!({ "kty": "OKP" }),
+                classical_key.clone(),
+            ] {
+                assert_eq!(refusal(&subject, jwk_members).await, not_of_the_algorithm);
+            }
+            // An `AKP` key in a proof signed with EdDSA.
+            assert_eq!(
+                refusal(&classical, serde_json::to_value(jwk_of(&subject)).unwrap()).await,
+                "The `jwk` in the header is not a key EdDSA signs with"
+            );
+            // The seed of the key (RFC 9964, Section 4).
+            assert_eq!(
+                refusal(
+                    &subject,
+                    serde_json::json!({ "priv": "AAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAA" })
+                )
+                .await,
+                "The `jwk` in the header holds a private key."
+            );
+
+            assert_eq!(issuer.verifier.count(), 1);
+        }
+    }
+
+    #[tokio::test]
+    async fn a_jwk_proof_signed_with_ml_dsa_that_is_tampered_with_is_refused() {
+        let credential_issuer = credential_issuer_listing(None);
+        for algorithm in ML_DSA {
+            let subject = wallet(algorithm).await;
+            let another = KeyStoreSubject::new("did:test:456", "key-1", algorithm).await.unwrap();
+            let validate = async |jwt: String| {
+                credential_issuer
+                    .validate_proofs_for_configuration(Proofs { jwt: vec![jwt] }, validator(), "Any", ALL)
+                    .await
+            };
+            let refused = async |jwt: String| {
+                let error = validate(jwt).await.unwrap_err().to_string();
+                assert!(error.contains("signature verification failed"), "{algorithm}: {error}");
+            };
+            let header = format!(
+                r#"{{"alg":"{algorithm}","typ":"openid4vci-proof+jwt","jwk":{}}}"#,
+                serde_json::to_string(&jwk_of(&subject)).unwrap()
+            );
+            let jwt = subject.sign_text(&header, CLAIMS).await.unwrap();
+            assert!(validate(jwt.clone()).await.is_ok());
+            let [header_part, payload_part, signature]: [&str; 3] =
+                jwt.split('.').collect::<Vec<_>>().try_into().unwrap();
+
+            // The signature of the proof over another payload: a later `iat`.
+            let later = r#"{"aud":"https://credential-issuer.example.com","iat":1701960445}"#;
+            let over_another_payload = subject.sign_text(&header, later).await.unwrap();
+            let another_payload_part = over_another_payload.split('.').nth(1).unwrap();
+            assert_ne!(another_payload_part, payload_part);
+            refused([header_part, another_payload_part, signature].join(".")).await;
+
+            // A signature whose first character, and so its first byte, is another.
+            let first = if signature.starts_with('A') { "B" } else { "A" };
+            refused([header_part, payload_part, &format!("{first}{}", &signature[1..])].join(".")).await;
+
+            // Signed by another key of the algorithm than the one the proof carries.
+            refused(another.sign_text(&header, CLAIMS).await.unwrap()).await;
+        }
     }
 
     /// `validate_proofs` is for `kid` proofs, whatever the issuer binds to.
