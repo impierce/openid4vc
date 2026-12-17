@@ -381,8 +381,8 @@ async fn test_pre_authorized_code_flow_with_a_credential_issuer_binding_to_jwk()
 enum ConfigurationFrom {
     /// The metadata the Credential Issuer serves, as a Wallet does.
     Metadata,
-    /// The storage of the Credential Issuer, with EdDSA and ES256 among its algorithms whatever the metadata lists:
-    /// a proof in either reaches the Credential Endpoint.
+    /// The storage of the Credential Issuer, with EdDSA and ES256 among its algorithms whatever the metadata lists,
+    /// and whether it lists the configuration at all: a proof in either reaches the Credential Endpoint.
     Storage,
 }
 
@@ -399,8 +399,10 @@ async fn credential_response(
     credential_issuer.start_server().await.unwrap();
     let wallet = wallet.with_http_client(local_http_client());
 
-    let credential_offer = credential_issuer.credential_issuer_manager.credential_offer().unwrap();
-    let credential_issuer_url = credential_offer.credential_issuer.url();
+    let credential_issuer_url = credential_issuer
+        .credential_issuer_manager
+        .credential_issuer_url()
+        .unwrap();
     let authorization_server_metadata = wallet
         .get_authorization_server_metadata(credential_issuer_url.clone())
         .await
@@ -410,12 +412,7 @@ async fn credential_response(
         .await
         .unwrap();
     let token_request = TokenRequest::PreAuthorizedCode {
-        pre_authorized_code: credential_offer
-            .grants
-            .unwrap()
-            .pre_authorized_code
-            .unwrap()
-            .pre_authorized_code,
+        pre_authorized_code: MemoryStorage.get_pre_authorized_code().unwrap().pre_authorized_code,
         tx_code: Some("493536".to_string()),
         authorization_details: None,
     };
@@ -425,14 +422,14 @@ async fn credential_response(
         .unwrap();
 
     let credential_configuration_id = "DriverLicense_JWT".to_string();
-    let mut credential_configuration =
-        credential_issuer_metadata.credential_configurations_supported[&credential_configuration_id].clone();
-    if let ConfigurationFrom::Storage = configuration_from {
-        credential_configuration.proof_types_supported = MemoryStorage.get_credential_configurations_supported()
-            [&credential_configuration_id]
-            .proof_types_supported
-            .clone();
-    }
+    let credential_configuration = match configuration_from {
+        ConfigurationFrom::Metadata => {
+            credential_issuer_metadata.credential_configurations_supported[&credential_configuration_id].clone()
+        }
+        ConfigurationFrom::Storage => {
+            MemoryStorage.get_credential_configurations_supported()[&credential_configuration_id].clone()
+        }
+    };
     wallet
         .get_credential(
             credential_issuer_metadata,
@@ -570,13 +567,20 @@ async fn the_metadata_lists_the_proof_algorithms_the_issuer_takes() {
         (vec![JwsAlgorithm::ES256, JwsAlgorithm::EdDSA], vec!["EdDSA", "ES256"]),
         // An algorithm the configuration does not list is not added to it.
         (vec![JwsAlgorithm::MlDsa65, JwsAlgorithm::EdDSA], vec!["EdDSA"]),
+        // With none in common, a configuration is in neither the metadata nor a Credential Offer.
         (vec![JwsAlgorithm::MlDsa65], vec![]),
         (vec![], vec![]),
     ] {
         let narrowed = credential_issuer_manager()
             .await
             .with_proof_signing_algorithms(taken.clone());
-        assert_eq!(advertised_proof_algorithms(&narrowed), listed(&advertised), "{taken:?}");
+        let expected = if advertised.is_empty() {
+            vec![]
+        } else {
+            listed(&advertised)
+        };
+        assert_eq!(advertised_proof_algorithms(&narrowed), expected, "{taken:?}");
+        assert_eq!(narrowed.credential_offer().is_ok(), !advertised.is_empty(), "{taken:?}");
         assert_eq!(narrowed.proof_signing_algorithms, taken);
 
         // Set again, the list is taken from the storage again, not from what was narrowed before.
@@ -623,7 +627,8 @@ async fn the_metadata_lists_the_proof_algorithms_the_issuer_takes() {
     }
 }
 
-/// The Credential Endpoint takes a key proof signed with one of the algorithms of the Credential Issuer only.
+/// The Credential Endpoint takes a key proof signed with one of the algorithms of the Credential Issuer only, also
+/// for a Credential Configuration the metadata leaves out for having none of them.
 #[tokio::test]
 async fn the_credential_endpoint_refuses_a_proof_signed_with_an_algorithm_the_issuer_does_not_take() {
     let credential_issuer_manager =
