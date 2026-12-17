@@ -627,6 +627,43 @@ async fn the_metadata_lists_the_proof_algorithms_the_issuer_takes() {
     }
 }
 
+/// With every Credential Configuration left out of the metadata for having no key proof algorithm in common with the
+/// Credential Issuer, there is no Credential Offer: the Credential Offer endpoint answers with an error instead of
+/// failing the request.
+#[tokio::test]
+async fn the_credential_offer_endpoint_answers_with_an_error_when_no_configuration_is_left() {
+    // Both configurations of the storage list `EdDSA` and `ES256` only.
+    let credential_issuer_manager =
+        CredentialIssuerManager::new(None, MemoryStorage, Arc::new(KeySubject::new().await.unwrap()))
+            .unwrap()
+            .with_proof_signing_algorithms(vec![JwsAlgorithm::MlDsa65]);
+    assert!(credential_issuer_manager.credential_offer().is_err());
+    let credential_offer_uri = credential_issuer_manager.credential_offer_uri().unwrap();
+
+    let mut credential_issuer = Server::<_>::setup(credential_issuer_manager, None)
+        .unwrap()
+        .detached(true);
+    credential_issuer.start_server().await.unwrap();
+
+    let response = local_http_client()
+        .get(credential_offer_uri.clone())
+        .send()
+        .await
+        .unwrap();
+    assert_eq!(response.status(), reqwest::StatusCode::INTERNAL_SERVER_ERROR);
+    assert_eq!(
+        response.json::<String>().await.unwrap(),
+        "No Credential Offer can be made"
+    );
+
+    // The server keeps serving: the Credential Issuer Metadata is still there, without configurations.
+    let metadata_url = credential_offer_uri
+        .join("/.well-known/openid-credential-issuer")
+        .unwrap();
+    let response = local_http_client().get(metadata_url).send().await.unwrap();
+    assert_eq!(response.status(), reqwest::StatusCode::OK);
+}
+
 /// The Credential Endpoint takes a key proof signed with one of the algorithms of the Credential Issuer only, also
 /// for a Credential Configuration the metadata leaves out for having none of them.
 #[tokio::test]

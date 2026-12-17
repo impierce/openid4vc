@@ -64,9 +64,12 @@ key without its type, could not hand such a key to the verification.
    - `CredentialIssuer::validate_proofs` and `validate_proofs_for_configuration` take the list. A
      Credential Configuration that lists `proof_signing_alg_values_supported` narrows it: a proof
      has to be signed with an algorithm of both. `CredentialIssuerManager` has
-     `proof_signing_algorithms`, `EdDSA` and `ES256` unless set otherwise. Its metadata lists the
-     algorithms of both for each Credential Configuration, and leaves out a configuration with
-     none.
+     `proof_signing_algorithms`, `EdDSA` and `ES256` unless set otherwise. For each Credential
+     Configuration with `jwt` key proofs, its metadata lists the algorithms of both, for a
+     configuration that binds to a JWK only those of them in `JWK_ALGORITHMS`, and leaves out a
+     configuration with none. A configuration without `jwt` key proofs is listed unchanged. With
+     no configuration left, there is no Credential Offer: `credential_offer` fails, and the
+     Credential Offer endpoint answers `500 Internal Server Error`.
 8. What does not depend on the verifier is checked in `oid4vc_core::jwt`, before the verifier is
    called, so that it holds for any `JwsVerifier`:
    - the key is of the type and curve the header's algorithm signs with, and an `AKP` key names

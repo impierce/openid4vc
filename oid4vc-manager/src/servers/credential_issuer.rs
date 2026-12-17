@@ -124,10 +124,15 @@ async fn openid_credential_issuer<S: Storage>(
 async fn credential_offer<S: Storage>(
     State(credential_issuer_manager): State<CredentialIssuerManager<S>>,
 ) -> impl IntoResponse {
-    (
-        StatusCode::OK,
-        Json(credential_issuer_manager.credential_offer().unwrap()),
-    )
+    match credential_issuer_manager.credential_offer() {
+        Ok(credential_offer) => (StatusCode::OK, Json(credential_offer)).into_response(),
+        // No Credential Configuration is left to offer: none lists a key proof algorithm the Credential Issuer takes.
+        Err(_) => (
+            StatusCode::INTERNAL_SERVER_ERROR,
+            Json("No Credential Offer can be made"),
+        )
+            .into_response(),
+    }
 }
 
 async fn par<S: Storage>(
