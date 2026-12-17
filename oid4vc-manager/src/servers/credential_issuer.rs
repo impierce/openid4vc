@@ -21,8 +21,6 @@ use tower_http::cors::AllowOrigin;
 
 // TODO: everything in this file is only used for testing purposes, so it should be moved to a test module.
 
-pub const TEST_PRE_AUTHORIZED_SUBJECT_DID: &str = "did:example:pre-authorized-subject";
-
 /// The largest request body an endpoint reads, in bytes: 2 MiB, which is what `axum` reads when no limit is set. A
 /// longer request is answered with `413 Payload Too Large`. A Credential Request whose key proof carries an ML-DSA-87
 /// key, the largest there is here, is about 11 kB.
@@ -237,6 +235,14 @@ async fn credential<S: Storage>(
         Ok(_) => return (StatusCode::BAD_REQUEST, Json("No valid proofs provided")).into_response(),
         Err(_) => return (StatusCode::BAD_REQUEST, Json("Invalid proofs")).into_response(),
     };
+    // The credential is bound to the key the first proof was verified with, not to a claim of the proof: its `iss` is
+    // the Wallet's `client_id` and absent after anonymous access (OpenID4VCI 1.0, Appendix F.1). One credential is
+    // issued, which the Credential Issuer may decide (Section 8.3).
+    let proof_key = validated_proofs
+        .into_iter()
+        .next()
+        .expect("checked to be non-empty")
+        .key;
 
     (
         StatusCode::OK,
@@ -247,14 +253,7 @@ async fn credential<S: Storage>(
                 .get_credential_response(
                     access_token,
                     credential_configuration_id,
-                    validated_proofs[0]
-                        .proof_of_possession
-                        .rfc7519_claims
-                        .iss()
-                        .clone()
-                        .unwrap_or_else(|| TEST_PRE_AUTHORIZED_SUBJECT_DID.to_string())
-                        .parse()
-                        .unwrap(),
+                    proof_key,
                     credential_issuer_manager
                         .credential_issuer
                         .metadata

@@ -3,7 +3,7 @@
 //! the key to a Credential Issuer that resolves no identifier of it.
 
 use crate::common::{
-    local_http_client,
+    get_jwt_claims, local_http_client,
     memory_storage::{ACCESS_TOKEN, MemoryStorage},
 };
 use oid4vc_core::{
@@ -219,7 +219,8 @@ async fn a_wallet_with_an_ml_dsa_key_only_gets_a_credential_for_a_proof_that_car
             &["EdDSA", "ES256", algorithm.as_str()],
         )
         .await;
-        let wallet: Wallet = Wallet::new(subject(algorithm).await, vec!["did:test"], vec![algorithm])
+        let subject = subject(algorithm).await;
+        let wallet: Wallet = Wallet::new(subject.clone(), vec!["did:test"], vec![algorithm])
             .unwrap()
             .with_http_client(local_http_client());
 
@@ -266,13 +267,15 @@ async fn a_wallet_with_an_ml_dsa_key_only_gets_a_credential_for_a_proof_that_car
             .await
             .unwrap_or_else(|error| panic!("{algorithm}: {error}"));
 
-        assert!(
-            matches!(
-                credential_response.credential,
-                CredentialResponseType::Immediate { credentials, .. } if credentials.len() == 1
-            ),
-            "{algorithm}"
-        );
+        let CredentialResponseType::Immediate { credentials, .. } = credential_response.credential else {
+            panic!("{algorithm}: a deferred Credential Response");
+        };
+        assert_eq!(credentials.len(), 1, "{algorithm}");
+        // The credential is bound to the key the proof carried, which no identifier names.
+        let claims = get_jwt_claims(&json!(credentials[0].credential));
+        assert_eq!(claims["cnf"], json!({ "jwk": jwk_of(&subject) }), "{algorithm}");
+        assert!(claims.get("sub").is_none(), "{algorithm}");
+        assert!(claims["vc"]["credentialSubject"].get("id").is_none(), "{algorithm}");
     }
 }
 

@@ -1,6 +1,6 @@
 use crate::common::{get_jwt_claims, local_http_client, memory_storage::MemoryStorage};
 use identity_kit::jose::JwsAlgorithm;
-use oid4vc_core::test_utils::KeyStoreSubject;
+use oid4vc_core::{Sign, Subject, Verify, test_utils::KeyStoreSubject};
 use oid4vc_manager::storage::Storage;
 use oid4vc_manager::{
     managers::credential_issuer::CredentialIssuerManager, methods::key_method::KeySubject,
@@ -37,9 +37,8 @@ async fn test_pre_authorized_code_flow(#[case] batch: bool, #[case] by_reference
     // Create a new subject.
     let subject = KeySubject::new().await.unwrap();
 
-    // TODO: Update this test so that it communicates the `subject_did` out-of-band with the credential issuer (instead of through the`proof` in the Credential Request).
-    // See: https://openid.net/specs/openid-4-verifiable-credential-issuance-1_0-15.html#section-8.2.1.1-2.2.2.1
-    // let subject_did = subject.identifier("did:key", JwsAlgorithm::EdDSA).await.unwrap();
+    // The credential is bound to the DID whose key signed the proof: the proof names it by a DID URL in `kid`.
+    let subject_did = subject.identifier("did:key", JwsAlgorithm::EdDSA).await.unwrap();
 
     // Create a new wallet.
     let wallet: Wallet = Wallet::new(Arc::new(subject), vec!["did:key"], vec![JwsAlgorithm::EdDSA])
@@ -117,8 +116,6 @@ async fn test_pre_authorized_code_flow(#[case] batch: bool, #[case] by_reference
         .collect();
 
     if !batch {
-        use oid4vc_manager::servers::credential_issuer::TEST_PRE_AUTHORIZED_SUBJECT_DID;
-
         let drivers_license_credential_format = credentials.last().unwrap().clone();
 
         // Get the credential.
@@ -143,6 +140,8 @@ async fn test_pre_authorized_code_flow(#[case] batch: bool, #[case] by_reference
 
         // Decode the JWT without performing validation
         let claims = get_jwt_claims(&credential);
+        assert_eq!(claims["sub"], serde_json::json!(subject_did));
+        assert!(claims.get("cnf").is_none());
 
         // Check the credential.
         assert_eq!(
@@ -161,7 +160,7 @@ async fn test_pre_authorized_code_flow(#[case] batch: bool, #[case] by_reference
                 "issuanceDate": "2022-08-15T09:30:00Z",
                 "expirationDate": "2027-08-15T23:59:59Z",
                 "credentialSubject": {
-                    "id": TEST_PRE_AUTHORIZED_SUBJECT_DID,
+                    "id": subject_did,
                     "licenseClass": "Class C",
                     "issuedBy": "California",
                     "validity": "Valid"
@@ -188,8 +187,6 @@ async fn test_pre_authorized_code_flow(#[case] batch: bool, #[case] by_reference
                 .is_ok()
         );
     } else if batch {
-        use oid4vc_manager::servers::credential_issuer::TEST_PRE_AUTHORIZED_SUBJECT_DID;
-
         let mut credentials = credentials.into_iter();
         let mut credential_configuration_ids = credential_offer.credential_configuration_ids.into_inner().into_iter();
 
@@ -218,6 +215,8 @@ async fn test_pre_authorized_code_flow(#[case] batch: bool, #[case] by_reference
 
         // Decode the JWT without performing validation
         let claims = get_jwt_claims(&credential);
+        assert_eq!(claims["sub"], serde_json::json!(subject_did));
+        assert!(claims.get("cnf").is_none());
 
         // Check the "DriverLicense_JWT" credential.
         assert_eq!(
@@ -236,7 +235,7 @@ async fn test_pre_authorized_code_flow(#[case] batch: bool, #[case] by_reference
                 "issuanceDate": "2022-08-15T09:30:00Z",
                 "expirationDate": "2027-08-15T23:59:59Z",
                 "credentialSubject": {
-                    "id": TEST_PRE_AUTHORIZED_SUBJECT_DID,
+                    "id": subject_did,
                     "licenseClass": "Class C",
                     "issuedBy": "California",
                     "validity": "Valid"
@@ -269,6 +268,8 @@ async fn test_pre_authorized_code_flow(#[case] batch: bool, #[case] by_reference
 
         // Decode the JWT without performing validation
         let claims = get_jwt_claims(&credential);
+        assert_eq!(claims["sub"], serde_json::json!(subject_did));
+        assert!(claims.get("cnf").is_none());
 
         // Check the "UniversityDegree_JWT" credential.
         assert_eq!(
@@ -286,7 +287,7 @@ async fn test_pre_authorized_code_flow(#[case] batch: bool, #[case] by_reference
                 "issuanceDate": "2022-01-01T00:00:00Z",
                 "issuer": credential_issuer_url,
                 "credentialSubject": {
-                    "id": TEST_PRE_AUTHORIZED_SUBJECT_DID,
+                    "id": subject_did,
                     "givenName": "Ferris",
                     "familyName": "Crabman",
                     "email": "ferris.crabman@crabmail.com",
@@ -316,13 +317,10 @@ async fn test_pre_authorized_code_flow_with_a_credential_issuer_binding_to_jwk()
         .detached(true);
     credential_issuer.start_server().await.unwrap();
 
-    let wallet: Wallet = Wallet::new(
-        Arc::new(KeySubject::new().await.unwrap()),
-        vec!["did:key"],
-        vec![JwsAlgorithm::EdDSA],
-    )
-    .unwrap()
-    .with_http_client(local_http_client());
+    let subject = Arc::new(KeySubject::new().await.unwrap());
+    let wallet: Wallet = Wallet::new(subject.clone(), vec!["did:key"], vec![JwsAlgorithm::EdDSA])
+        .unwrap()
+        .with_http_client(local_http_client());
 
     let credential_offer = credential_issuer.credential_issuer_manager.credential_offer().unwrap();
     let credential_issuer_url = credential_offer.credential_issuer.url();
@@ -370,10 +368,21 @@ async fn test_pre_authorized_code_flow_with_a_credential_issuer_binding_to_jwk()
         .await
         .unwrap();
 
-    assert!(matches!(
-        credential_response.credential,
-        CredentialResponseType::Immediate { credentials, .. } if credentials.len() == 1
-    ));
+    let CredentialResponseType::Immediate { credentials, .. } = credential_response.credential else {
+        panic!("a deferred Credential Response");
+    };
+    assert_eq!(credentials.len(), 1);
+    // The credential is bound to the key the proof carried, not to a DID: the issuer binds to none. That is the
+    // Ed25519 key of the Wallet's `did:key`, with the public members of an `OKP` key.
+    let claims = get_jwt_claims(&serde_json::json!(credentials[0].credential));
+    let kid = subject.key_id("did:key", JwsAlgorithm::EdDSA).await.unwrap();
+    let key = serde_json::to_value(subject.public_key(&kid).await.unwrap()).unwrap();
+    assert_eq!(
+        claims["cnf"],
+        serde_json::json!({ "jwk": { "kty": "OKP", "crv": "Ed25519", "x": key["x"] } })
+    );
+    assert!(claims.get("sub").is_none());
+    assert!(claims["vc"]["credentialSubject"].get("id").is_none());
 }
 
 /// Where a Wallet takes the Credential Configuration it signs its key proof for.
