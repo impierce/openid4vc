@@ -1,4 +1,4 @@
-# ADR 0003: Verifying `x509_san_dns` and `x509_hash` clients
+# ADR 0005: Verifying `x509_san_dns` and `x509_hash` clients
 
 - Status: accepted
 - Date: 2026-12-17

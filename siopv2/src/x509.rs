@@ -9,7 +9,7 @@
 //! trust it. [`crate::Provider::validate_request_with_x509`] fetches and verifies a request; [`verify_request_object`]
 //! verifies a Request Object the caller has.
 //!
-//! The choices the specification leaves open are recorded in `docs/adr/0003-x509-client-identifiers.md`.
+//! The choices the specification leaves open are recorded in `docs/adr/0005-x509-client-identifiers.md`.
 
 use crate::provider::{ensure_typ, ensure_valid_at};
 use anyhow::{Context as _, Result, anyhow, bail, ensure};

@@ -287,7 +287,7 @@ SIOPv2 draft 13: the wallet acts as an OpenID Provider and issues ID tokens abou
   (`openid_federation`); `validate_request_with_x509` with the leaf of its `x5c` chain, once the chain
   validates against the trust anchors the caller gives in an `X509Trust` (`x509_san_dns`,
   `x509_hash`; the pure `x509::verify_request_object` does the same for a Request Object at hand,
-  ADR 0003);
+  ADR 0005);
   `get_matching_signing_algorithm` / `get_matching_subject_syntax_type` intersect what the
   verifier accepts with what the wallet supports; `generate_response`; `send_response` posts the
   response (`direct_post`) or returns it for a redirect.
