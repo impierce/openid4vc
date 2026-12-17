@@ -1468,6 +1468,16 @@ async fn a_jwk_set_leaves_out_keys_with_values_out_of_range() {
         rsa(&[0xff; 256], "AQAC"),
         rsa(&[0xff; 256], "AQ"),
         rsa(&[0xff; 256], "AAE"),
+        // An exponent that is the modulus, with and without a leading zero byte, or more than it.
+        rsa(&[0xff; 256], &URL_SAFE_NO_PAD.encode([0xff; 256])),
+        rsa(
+            &[0xff; 256],
+            &URL_SAFE_NO_PAD.encode([&[0x00][..], &[0xff; 256]].concat()),
+        ),
+        rsa(
+            &[0xff; 256],
+            &URL_SAFE_NO_PAD.encode([&[0x01][..], &[0x00; 255], &[0x01]].concat()),
+        ),
         json!({ "kty": "RSA", "n": "***", "e": "AQAB" }),
         json!({ "kty": "AKP", "alg": "ML-DSA-44", "pub": "***" }),
         json!({ "kty": "AKP", "alg": "ML-DSA-44", "pub": of(3) }),
@@ -1487,6 +1497,11 @@ async fn a_jwk_set_leaves_out_keys_with_values_out_of_range() {
         serde_json::to_value(&rs256_jwks().keys[0]).unwrap(),
         // 2048 bits after a zero byte.
         rsa(&[&[0x00, 0x80][..], &[0x00; 254], &[0x01]].concat(), "AQAB"),
+        // The largest exponent below the modulus that is odd.
+        rsa(
+            &[0xff; 256],
+            &URL_SAFE_NO_PAD.encode([&[0xff; 255][..], &[0xfd]].concat()),
+        ),
         serde_json::to_value(&ml_dsa_44).unwrap(),
         // Of a curve, an algorithm or a type the library does not know: there is nothing to check them against.
         json!({ "kty": "OKP", "crv": "Ed448", "x": of(3) }),
@@ -1841,6 +1856,7 @@ fn an_rsa_entry_that_is_no_key_leaves_the_choice_of_the_key_as_it_is() {
         json!({ "kty": "RSA", "n": URL_SAFE_NO_PAD.encode(even_modulus), "e": "AQAB" }),
         json!({ "kty": "RSA", "n": n, "e": "AQAC" }),
         json!({ "kty": "RSA", "n": n, "e": "AQ" }),
+        json!({ "kty": "RSA", "n": n, "e": n }),
     ] {
         let read: JwkSet = serde_json::from_value(json!({ "keys": [entry, key] })).unwrap();
         assert_eq!(read.keys, std::slice::from_ref(&key), "{entry}");
