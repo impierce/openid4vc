@@ -177,6 +177,13 @@ pub fn verify_request_object(
     Ok((request, client))
 }
 
+/// Refuses a Client Identifier without the `x509_san_dns` or `x509_hash` prefix, or without a DNS name or a hash after
+/// it, as [`verify_request_object`] does first: [`crate::Provider::validate_request_with_x509`] checks it before it
+/// fetches a `request_uri`.
+pub(crate) fn ensure_client_identifier(client_id: &str) -> Result<()> {
+    ExpectedIdentifier::of(client_id).map(|_| ())
+}
+
 /// What the Client Identifier says the leaf certificate is.
 enum ExpectedIdentifier<'a> {
     SanDns(&'a str),

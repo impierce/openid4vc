@@ -90,17 +90,23 @@ impl Provider {
             return Ok(authorization_request);
         }
         let validator = Validator::Subject(self.subject.clone());
-        self.validate_request_object(authorization_request, async |client_id, request_object| {
-            ensure_not_federation(&client_id)?;
-            ensure_not_x509(&client_id)?;
-            ensure_signed_by_client(&request_object, &client_id)?;
-            let authorization_request: AuthorizationRequest<Object> = validator.decode(request_object).await?;
-            ensure_valid_at(
-                &authorization_request.body.rfc7519_claims,
-                chrono::Utc::now().timestamp(),
-            )?;
-            Ok(authorization_request)
-        })
+        let check_client_id = |client_id: &str| {
+            ensure_not_federation(client_id)?;
+            ensure_not_x509(client_id)
+        };
+        self.validate_request_object(
+            authorization_request,
+            check_client_id,
+            async |client_id, request_object| {
+                ensure_signed_by_client(&request_object, &client_id)?;
+                let authorization_request: AuthorizationRequest<Object> = validator.decode(request_object).await?;
+                ensure_valid_at(
+                    &authorization_request.body.rfc7519_claims,
+                    chrono::Utc::now().timestamp(),
+                )?;
+                Ok(authorization_request)
+            },
+        )
         .await
     }
 
@@ -144,19 +150,22 @@ impl Provider {
             "The authorization request has no Request Object; its client cannot be authenticated with keys."
         );
         let mut authorization_request = self
-            .validate_request_object(authorization_request, async |client_id, request_object| {
-                ensure_authenticated_by_keys(&client_id)?;
-                let jwks = keys_of(client_id.clone()).await?;
-                let claims: serde_json::Value = oid4vc_core::jwt::decode_with_jwks(&request_object, &jwks)?;
-                // The claims are left out of the error: they are the verifier's request.
-                let authorization_request: AuthorizationRequest<Object> = serde_json::from_value(claims)
-                    .map_err(|_| anyhow::anyhow!("The Request Object is not an authorization request."))?;
-                ensure_valid_at(
-                    &authorization_request.body.rfc7519_claims,
-                    chrono::Utc::now().timestamp(),
-                )?;
-                Ok(authorization_request)
-            })
+            .validate_request_object(
+                authorization_request,
+                ensure_authenticated_by_keys,
+                async |client_id, request_object| {
+                    let jwks = keys_of(client_id.clone()).await?;
+                    let claims: serde_json::Value = oid4vc_core::jwt::decode_with_jwks(&request_object, &jwks)?;
+                    // The claims are left out of the error: they are the verifier's request.
+                    let authorization_request: AuthorizationRequest<Object> = serde_json::from_value(claims)
+                        .map_err(|_| anyhow::anyhow!("The Request Object is not an authorization request."))?;
+                    ensure_valid_at(
+                        &authorization_request.body.rfc7519_claims,
+                        chrono::Utc::now().timestamp(),
+                    )?;
+                    Ok(authorization_request)
+                },
+            )
             .await?;
         if let Some(extension) = authorization_request.body.extension.as_object_mut() {
             extension.remove("client_metadata");
@@ -190,16 +199,20 @@ impl Provider {
         );
         let mut client = None;
         let authorization_request = self
-            .validate_request_object(authorization_request, async |client_id, request_object| {
-                let (authorization_request, verified) = crate::x509::verify_request_object(
-                    &client_id,
-                    &request_object,
-                    trust,
-                    chrono::Utc::now().timestamp(),
-                )?;
-                client = Some(verified);
-                Ok(authorization_request)
-            })
+            .validate_request_object(
+                authorization_request,
+                crate::x509::ensure_client_identifier,
+                async |client_id, request_object| {
+                    let (authorization_request, verified) = crate::x509::verify_request_object(
+                        &client_id,
+                        &request_object,
+                        trust,
+                        chrono::Utc::now().timestamp(),
+                    )?;
+                    client = Some(verified);
+                    Ok(authorization_request)
+                },
+            )
             .await?;
         let client = client.ok_or_else(|| anyhow::anyhow!("The Request Object has not been verified."))?;
         Ok((authorization_request, client))
@@ -207,20 +220,24 @@ impl Provider {
 
     /// Reads the Request Object of a request passed by value (`request`) or by reference (`request_uri`), checks its
     /// `typ`, decodes it with `decode` (given the Client Identifier of the request and the Request Object) and checks
-    /// that the Request Object names the same Client Identifier.
+    /// that the Request Object names the same Client Identifier. `check_client_id` gets the Client Identifier of the
+    /// request first, so that a request this path refuses anyway makes the Wallet fetch no `request_uri`.
     async fn validate_request_object(
         &self,
         authorization_request: String,
+        check_client_id: impl FnOnce(&str) -> Result<()>,
         decode: impl AsyncFnOnce(String, String) -> Result<AuthorizationRequest<Object>>,
     ) -> Result<AuthorizationRequest<Object>> {
         let (client_id, request_object) = if let Ok(authorization_request) =
             AuthorizationRequest::<ByValue>::from_str(&authorization_request)
         {
             let client_id = authorization_request.body.client_id().clone();
+            check_client_id(&client_id)?;
             (client_id, authorization_request.body.request)
         } else if let Ok(authorization_request) = AuthorizationRequest::<ByReference>::from_str(&authorization_request)
         {
             let client_id = authorization_request.body.client_id().clone();
+            check_client_id(&client_id)?;
             // The `request_uri` is left out of the error: it gives access to the request.
             let response =
                 oid4vc_core::send_without_url(self.client.get(authorization_request.body.request_uri.clone()))
@@ -824,6 +841,68 @@ mod tests {
                 .to_string();
             assert!(error.contains(expected), "{client_id}: {error}");
             assert!(!looked_up.into_inner(), "{client_id}: keys looked up");
+        }
+    }
+
+    #[tokio::test]
+    async fn a_request_uri_is_not_fetched_for_a_client_identifier_the_path_refuses() {
+        use wiremock::{Mock, MockServer, ResponseTemplate, matchers::method};
+        let mock_server = MockServer::start().await;
+        // The mock verifies on drop that nothing fetched the `request_uri`.
+        Mock::given(method("GET"))
+            .respond_with(ResponseTemplate::new(200).set_body_string("eyJ9.e30."))
+            .expect(0)
+            .mount(&mock_server)
+            .await;
+        let request = |client_id: &str| {
+            format!(
+                "openid://?client_id={}&request_uri={}",
+                encoded(client_id),
+                encoded(&format!("{}/request", mock_server.uri()))
+            )
+        };
+        let provider = provider().with_http_client(reqwest::Client::new());
+        let trust =
+            crate::X509Trust::new(crate::x509::X509Resolver::from_pem(include_str!("../tests/x509/root.pem")).unwrap());
+
+        for client_id in [
+            "x509_san_dns:verifier.example",
+            "x509_hash:Uvo3HtuIxuhC92rShpgqcT3YXwrqRxWEviRiA0OZszk",
+            FEDERATION_CLIENT_ID,
+        ] {
+            assert!(
+                provider.validate_request(request(client_id)).await.is_err(),
+                "{client_id}"
+            );
+        }
+        for client_id in [
+            "x509_san_dns:verifier.example",
+            "verifier_attestation:verifier.example",
+            "redirect_uri:https://verifier.example/cb",
+        ] {
+            let keys_of = async |_: String| -> Result<JwkSet> { panic!("keys looked up for {client_id}") };
+            assert!(
+                provider
+                    .validate_request_with_keys(request(client_id), keys_of)
+                    .await
+                    .is_err(),
+                "{client_id}"
+            );
+        }
+        for client_id in [
+            "did:test:123",
+            FEDERATION_CLIENT_ID,
+            "x509_san_dns:verifier_example",
+            "x509_san_dns:*.verifier.example",
+            "x509_hash:not-a-hash",
+        ] {
+            assert!(
+                provider
+                    .validate_request_with_x509(request(client_id), &trust)
+                    .await
+                    .is_err(),
+                "{client_id}"
+            );
         }
     }
 
