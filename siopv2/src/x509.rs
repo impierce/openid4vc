@@ -302,9 +302,10 @@ fn x5c_chain(header: &identity_kit::jose::JwsHeader) -> Result<Vec<Vec<u8>>> {
         .collect()
 }
 
-/// Refuses a `redirect_uri` or `response_uri` on another host than the DNS name of an `x509_san_dns` client, unless
-/// `trust` lets that client choose. `request.body.uri` holds one of them; when the Request Object has both, the other
-/// is left among the parameters, and is held to the same rule.
+/// Refuses a `redirect_uri` or `response_uri` of an `x509_san_dns` client that is not an `https` URL (or `http` with
+/// [`X509Trust::allowing_plain_http`]), or is on another host than its DNS name unless `trust` lets that client choose
+/// the host ([`X509Trust::with_any_redirect_uri_for`]): the scheme holds for every client. `request.body.uri` holds one
+/// of them; when the Request Object has both, the other is left among the parameters, and is held to the same rule.
 fn ensure_redirect_uris_allowed(
     client: &X509Client,
     client_id: &str,
@@ -314,16 +315,14 @@ fn ensure_redirect_uris_allowed(
     let X509ClientIdentifier::SanDns(name) = &client.identifier else {
         return Ok(());
     };
-    if trust.any_redirect_uri.iter().any(|trusted| trusted == client_id) {
-        return Ok(());
-    }
+    let any_host = trust.any_redirect_uri.iter().any(|trusted| trusted == client_id);
     let ensure_allowed = |uri: &url::Url, parameter: &str| {
         ensure!(
             uri.scheme() == "https" || (trust.plain_http && uri.scheme() == "http"),
             "The Request Object's {parameter} is not an `https` URL."
         );
         ensure!(
-            matches!(uri.host(), Some(url::Host::Domain(host)) if host.eq_ignore_ascii_case(name)),
+            any_host || matches!(uri.host(), Some(url::Host::Domain(host)) if host.eq_ignore_ascii_case(name)),
             "The host of the Request Object's {parameter} is not the Client Identifier's DNS name."
         );
         Ok(())

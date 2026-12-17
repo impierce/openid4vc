@@ -384,6 +384,24 @@ fn a_trusted_client_identifier_may_choose_its_response_uri() {
 }
 
 #[test]
+fn a_trusted_client_identifier_chooses_the_host_of_its_response_uri_not_its_scheme() {
+    let trusting = trust().with_any_redirect_uri_for([CLIENT_ID]);
+    for claims in [
+        claims(CLIENT_ID, "http://elsewhere.example/post"),
+        claims_with_both(CLIENT_ID, "https://elsewhere.example/a", "http://elsewhere.example/b"),
+    ] {
+        let request_object = jws(&header("ES256", &["leaf", "intermediate"]), &claims, &Key::of("leaf"));
+        let error = verify_request_object(CLIENT_ID, &request_object, &trusting, NOW).unwrap_err();
+        assert!(
+            format!("{error:#}").contains("is not an `https` URL"),
+            "{claims}: {error:#}"
+        );
+        let plain = trusting.clone().allowing_plain_http();
+        verify_request_object(CLIENT_ID, &request_object, &plain, NOW).unwrap();
+    }
+}
+
+#[test]
 fn a_leaf_within_the_name_constraints_of_its_issuer_is_accepted() {
     let client_id = "x509_san_dns:api.allowed.example";
     let request_object = jws(
