@@ -873,6 +873,33 @@ mod tests {
         }
     }
 
+    #[tokio::test]
+    async fn a_did_signed_request_object_under_a_prefix_authenticated_otherwise_is_refused() {
+        // Signed with a key of `did:test:123`, which the subject resolves, in the name of a client the `kid` does not
+        // authenticate: with the DID after the prefix, and with another identifier.
+        for client_id in [
+            "x509_san_dns:did:test:123",
+            "x509_hash:did:test:123",
+            "verifier_attestation:did:test:123",
+            "redirect_uri:did:test:123",
+            "x509_san_dns:verifier.example",
+            "x509_hash:Uvo3HtuIxuhC92rShpgqcT3YXwrqRxWEviRiA0OZszk",
+        ] {
+            let (request_object, _) =
+                signed_request_object(client_id, "oauth-authz-req+jwt", serde_json::json!({})).await;
+
+            let error = provider()
+                .validate_request(by_value(client_id, &request_object))
+                .await
+                .unwrap_err()
+                .to_string();
+            assert!(
+                error.contains("not authenticated by the key the `kid` names"),
+                "{client_id}: {error}"
+            );
+        }
+    }
+
     const OPEN_CLIENT_ID: &str = "https://verifier.example";
 
     /// The request followed by the parameters of a request in the open, with another `redirect_uri` and `nonce` than
