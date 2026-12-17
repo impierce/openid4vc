@@ -91,13 +91,12 @@ impl Wallet {
 
     // Only the host of `credential_offer_uri` is logged: a plain GET on the full URI returns the Credential Offer,
     // including any `pre-authorized_code` (OID4VCI 1.0, Section 4.1.3), so the URI is as sensitive as that code.
-    #[tracing::instrument(level = "debug", err, skip(self, credential_offer_uri))]
+    #[tracing::instrument(level = "debug", err(Debug), skip(self, credential_offer_uri))]
     pub async fn get_credential_offer(&self, credential_offer_uri: Url) -> Result<CredentialOfferParameters> {
         tracing::info!(
             credential_offer_host = credential_offer_uri.host_str().unwrap_or_default(),
             "Fetching credential offer"
         );
-        tracing::trace!(%credential_offer_uri, "Credential offer URI");
         // The URI is left out of the error, as out of the logs.
         let response = oid4vc_core::send_without_url(self.client.get(credential_offer_uri))
             .await

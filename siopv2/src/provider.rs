@@ -98,7 +98,7 @@ impl Provider {
     /// the keys of its Trust Chain, see [`Self::validate_request_with_keys`]. So is one with the `x509_san_dns:` or
     /// `x509_hash:` prefix, signed or not: its Request Object has to be signed with the key of its certificate, see
     /// [`Self::validate_request_with_x509`].
-    #[tracing::instrument(level = "debug", err, skip(self, authorization_request))]
+    #[tracing::instrument(level = "debug", err(Debug), skip(self, authorization_request))]
     pub async fn validate_request(&self, authorization_request: String) -> Result<AuthorizationRequest<Object>> {
         tracing::debug!("Validating SIOPv2 authorization request");
         if !has_request_object(&authorization_request)
@@ -157,7 +157,7 @@ impl Provider {
     /// parameter, if present in the Authorization Request, MUST be ignored when this Client Identifier Prefix is used".
     /// Before converting the request to an extension's, the caller puts the metadata it resolved for the client in
     /// `body.extension` (as `client_metadata`).
-    #[tracing::instrument(level = "debug", err, skip(self, authorization_request, keys_of))]
+    #[tracing::instrument(level = "debug", err(Debug), skip(self, authorization_request, keys_of))]
     pub async fn validate_request_with_keys<F, Fut>(
         &self,
         authorization_request: String,
@@ -222,7 +222,7 @@ impl Provider {
     /// and its signature is checked by the `JwsVerifier` of this provider's subject. A Verifier's certificate is
     /// typically an ES256 key, which a provider signing with EdDSA lists with
     /// [`Self::with_request_object_algorithms`]; RS256 and PS256 need the `rsa` feature with the default verifier.
-    #[tracing::instrument(level = "debug", err, skip(self, authorization_request, trust))]
+    #[tracing::instrument(level = "debug", err(Debug), skip(self, authorization_request, trust))]
     pub async fn validate_request_with_x509(
         &self,
         authorization_request: String,
@@ -358,7 +358,7 @@ impl Provider {
         E::build_authorization_response(jwts, input, redirect_uri, state)
     }
 
-    #[tracing::instrument(level = "debug", err, skip(self, authorization_response))]
+    #[tracing::instrument(level = "debug", err(Debug), skip(self, authorization_response))]
     pub async fn send_response<E: Extension>(
         &self,
         authorization_response: &AuthorizationResponse<E>,

@@ -60,6 +60,10 @@ already refuses Client Identifiers with these prefixes on that path (impierce/op
    `response_uri` has both hosts compared, and is then returned: Section 8.2 forbids it, but that
    is a malformed request, not an unauthenticated one, and the Wallet refuses it where it refuses
    it for other prefixes, sending the error response to a URI the certificate covers.
+   `x509_hash` binds no host, and OpenID4VP 1.0 sets no rule for its `redirect_uri` or
+   `response_uri`, so neither its host nor its scheme is checked: an `http` or a custom-scheme URI
+   is accepted, as for a DID client. Refusing schemes the Wallet does not send responses to is the
+   Wallet's.
 5. **Trusting a Client Identifier is a list.** `X509Trust::with_any_redirect_uri_for(client_ids)`
    names the Client Identifiers, prefix included and compared as written, that may choose another
    host. The Wallet decides how it establishes that trust; the certificate still has to

@@ -69,7 +69,9 @@ pub async fn send_without_url(request: reqwest_middleware::RequestBuilder) -> an
 /// resolver of [`http_client`] found no public address for.
 ///
 /// Errors of `reqwest`, of the retry middleware the crates add and of [`PublicHosts`] keep their message without the
-/// URL; an error of another middleware, which may carry the URL, is replaced by a message of its own. A `reqwest` error
+/// URL; an error of another middleware, which may carry the URL, is replaced by a message of its own (no URL can be
+/// stripped from an error of a type unknown here: a middleware that needs its errors seen logs them itself). A
+/// `reqwest` error
 /// whose causes include another `reqwest` error with a URL, such as a redirect to a URL the client refuses, keeps its
 /// causes only as messages without their URLs.
 pub fn error_without_url(error: reqwest_middleware::Error) -> anyhow::Error {
