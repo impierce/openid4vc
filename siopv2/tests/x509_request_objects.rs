@@ -178,6 +178,18 @@ fn provider() -> Provider {
 // Accepted.
 
 #[test]
+fn no_metadata_is_taken_from_a_client_metadata_uri() {
+    let mut claims = claims(CLIENT_ID, RESPONSE_URI);
+    claims["client_metadata_uri"] = json!("https://verifier.example/metadata");
+    let request_object = jws(&header("ES256", &["leaf", "intermediate"]), &claims, &Key::of("leaf"));
+
+    let (request, _) = verify(CLIENT_ID, &request_object).unwrap();
+
+    assert!(request.body.extension.get("client_metadata_uri").is_none());
+    assert_eq!(request.body.extension["client_metadata"], claims["client_metadata"]);
+}
+
+#[test]
 fn an_x509_san_dns_request_object_is_verified_with_the_key_of_its_leaf() {
     let (request, client) = verify(CLIENT_ID, &signed_by(CLIENT_ID, "leaf")).unwrap();
 

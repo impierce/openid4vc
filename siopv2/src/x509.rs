@@ -140,8 +140,9 @@ pub fn has_x509_prefix(client_id: &str) -> bool {
 ///    not refused here, it is authenticated: refusing it (OpenID4VP 1.0, Section 8.2) is the caller's, which can send
 ///    the error response to a URI the certificate covers.
 ///
-/// `client_metadata` is kept: "All Verifier metadata other than the public key MUST be obtained from the
-/// client_metadata parameter" (OpenID4VP 1.0, Section 5.9.3).
+/// `client_metadata` is kept and `client_metadata_uri` dropped, so that no metadata is fetched from a URI the Request
+/// Object names: "All Verifier metadata other than the public key MUST be obtained from the client_metadata parameter"
+/// (OpenID4VP 1.0, Section 5.9.3).
 pub fn verify_request_object(
     client_id: &str,
     request_object: &str,
@@ -163,7 +164,7 @@ pub fn verify_request_object(
         .context("The Request Object is not signed with the key of its leaf certificate")?;
 
     // The claims are left out of the error: they are the verifier's request.
-    let request: AuthorizationRequest<Object> = jws
+    let mut request: AuthorizationRequest<Object> = jws
         .claims()
         .map_err(|_| anyhow!("The Request Object is not an authorization request."))?;
     ensure!(request.body.client_id == client_id, "Client id mismatch.");
@@ -174,6 +175,9 @@ pub fn verify_request_object(
         chain,
     };
     ensure_redirect_uris_allowed(&client, client_id, &request, trust)?;
+    if let Some(extension) = request.body.extension.as_object_mut() {
+        extension.remove("client_metadata_uri");
+    }
     Ok((request, client))
 }
 
