@@ -298,7 +298,9 @@ impl Provider {
         let redirect_uri = authorization_request.body.uri.uri().to_string();
         let state = authorization_request.body.state.clone();
 
-        tracing::info!(%redirect_uri, "Generating SIOPv2 authorization response");
+        // Only the host is logged: the path or query of a `response_uri` can identify the transaction.
+        let redirect_host = authorization_request.body.uri.uri().host_str().unwrap_or_default();
+        tracing::info!(%redirect_host, "Generating SIOPv2 authorization response");
 
         let signing_algorithm = self.get_matching_signing_algorithm(authorization_request).await?;
         let subject_syntax_type = self.get_matching_subject_syntax_type(authorization_request).await?;
@@ -322,17 +324,25 @@ impl Provider {
         &self,
         authorization_response: &AuthorizationResponse<E>,
     ) -> Result<StatusCode> {
-        tracing::info!(redirect_uri = %authorization_response.redirect_uri, "Sending SIOPv2 authorization response");
+        let redirect_uri = url::Url::parse(&authorization_response.redirect_uri)
+            .map_err(|_| anyhow::anyhow!("The `redirect_uri` or `response_uri` of the response is not a URL."))?;
+        // Only the host is logged, and it is left out of a failure: the path or query of a `response_uri` can
+        // identify the transaction.
+        tracing::info!(
+            redirect_host = redirect_uri.host_str().unwrap_or_default(),
+            "Sending SIOPv2 authorization response"
+        );
         let encoded = to_form_urlencoded_string(&authorization_response)
             .map_err(|err| anyhow::anyhow!("Failed to encode authorization response: {err}"))?;
 
-        let response = self
-            .client
-            .post(authorization_response.redirect_uri.clone())
-            .header("Content-Type", "application/x-www-form-urlencoded")
-            .body(encoded)
-            .send()
-            .await?;
+        let response = oid4vc_core::send_without_url(
+            self.client
+                .post(redirect_uri)
+                .header("Content-Type", "application/x-www-form-urlencoded")
+                .body(encoded),
+        )
+        .await
+        .context("Could not send the authorization response")?;
 
         let status = response.status();
         tracing::debug!(?status, "Received response from relying party callback");
@@ -786,6 +796,38 @@ mod tests {
             assert!(error.starts_with("Could not fetch the Request Object"), "{error}");
             assert!(error.contains(cause), "{error}");
             for part in [SECRET, "token=", "/request/", "for url"] {
+                assert!(!error.contains(part), "{part:?} in {error}");
+            }
+        }
+    }
+
+    #[tokio::test]
+    async fn a_response_that_cannot_be_sent_leaves_its_uri_out_of_the_error() {
+        const SECRET: &str = "s3cr3t-transaction";
+        for (redirect_uri, cause) in [
+            (
+                format!("http://verifier.example/post/{SECRET}?transaction={SECRET}"),
+                "URL scheme is not allowed",
+            ),
+            (
+                format!("https://127.0.0.1/post/{SECRET}?transaction={SECRET}"),
+                "`127.0.0.1` is not a public address",
+            ),
+        ] {
+            let response = AuthorizationResponse::<SIOPv2> {
+                redirect_uri,
+                state: None,
+                extension: crate::siopv2::AuthorizationResponseParameters {
+                    id_token: "eyJ9.e30.".to_string(),
+                },
+            };
+            let error = format!("{:#}", provider().send_response(&response).await.unwrap_err());
+            assert!(
+                error.starts_with("Could not send the authorization response"),
+                "{error}"
+            );
+            assert!(error.contains(cause), "{error}");
+            for part in [SECRET, "transaction=", "/post/", "for url"] {
                 assert!(!error.contains(part), "{part:?} in {error}");
             }
         }
