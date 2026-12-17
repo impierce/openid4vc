@@ -23,10 +23,9 @@ derive_more = { version = "2.1.1", features = ["display"] }
 ed25519-dalek = { version = "3.0.0", features = ["rand_core"] }
 getset = "0.1.2"
 http.workspace = true
-# `reqwest`: the hardened default HTTP client (`http_client`).
-identity-kit = { workspace = true, features = ["reqwest"] }
+# `reqwest`: the hardened default HTTP client (`http_client`). `ml-dsa`: ML-DSA signatures verify (`jwt`).
+identity-kit = { workspace = true, features = ["ml-dsa", "reqwest"] }
 is_empty = "0.3.0"
-jsonwebtoken.workspace = true
 nutype.workspace = true
 rand = "0.10"
 reqwest.workspace = true
@@ -42,10 +41,17 @@ utoipa = { workspace = true, optional = true }
 
 [dev-dependencies]
 wiremock = "0.6"
-jsonwebtoken = { workspace = true, features = ["aws_lc_rs"] }
 tokio.workspace = true
 
 [features]
-default = []
-test-utils = []
+# What `DefaultVerifier` verifies next to EdDSA, ES256 and ML-DSA-44, -65 and -87, which are always there. The crates
+# built on this one have features of the same names and the same defaults, and pass them on. Whether an algorithm is
+# accepted is up to the caller of `jwt::decode` and its siblings, which lists the algorithms it takes.
+default = ["secp256k1"]
+# RS256 and PS256. Off by default: it adds the `rsa` crate, used for verifying only.
+rsa = ["identity-kit/rsa"]
+# ES256K; `KeyStoreSubject` signs with it too.
+secp256k1 = ["identity-kit/secp256k1"]
+# `KeyStoreSubject` signs with a key of identity-kit's `InMemoryKeyStore`.
+test-utils = ["identity-kit/in-memory"]
 utoipa = ["dep:utoipa"]

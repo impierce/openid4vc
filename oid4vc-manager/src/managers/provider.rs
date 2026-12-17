@@ -1,9 +1,9 @@
 use anyhow::Result;
-use jsonwebtoken::{Algorithm, jwk::JwkSet};
 use oid4vc_core::{
     Subject, SubjectSyntaxType,
     authorization_request::{AuthorizationRequest, Object},
     authorization_response::AuthorizationResponse,
+    jwt::{JwkSet, JwsAlgorithm},
     openid4vc_extension::{Extension, OpenID4VC, ResponseHandle},
 };
 use reqwest::StatusCode;
@@ -20,7 +20,7 @@ impl ProviderManager {
     pub fn new(
         subject: Arc<dyn Subject>,
         supported_subject_syntax_types: Vec<impl TryInto<SubjectSyntaxType>>,
-        supported_signing_algorithms: Vec<Algorithm>,
+        supported_signing_algorithms: Vec<JwsAlgorithm>,
     ) -> Result<Self> {
         Ok(Self {
             provider: Provider::new(subject, supported_subject_syntax_types, supported_signing_algorithms)?,
@@ -30,6 +30,12 @@ impl ProviderManager {
     /// Sends the provider's requests with `client`; see [`Provider::with_http_client`].
     pub fn with_http_client(mut self, client: reqwest::Client) -> Self {
         self.provider = self.provider.with_http_client(client);
+        self
+    }
+
+    /// Takes a Request Object signed with one of `algorithms`; see [`Provider::with_request_object_algorithms`].
+    pub fn with_request_object_algorithms(mut self, algorithms: Vec<JwsAlgorithm>) -> Self {
+        self.provider = self.provider.with_request_object_algorithms(algorithms);
         self
     }
 
@@ -57,7 +63,7 @@ impl ProviderManager {
     pub async fn get_matching_signing_algorithm<E: Extension>(
         &self,
         authorization_request: &AuthorizationRequest<Object<E>>,
-    ) -> Result<Algorithm> {
+    ) -> Result<JwsAlgorithm> {
         self.provider
             .get_matching_signing_algorithm(authorization_request)
             .await

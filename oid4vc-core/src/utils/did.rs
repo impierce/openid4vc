@@ -1,5 +1,5 @@
+use crate::jwt::decode_header;
 use crate::utils::jwt::{get_unverified_jwt_claims, sd_jwt_to_jwt};
-use jsonwebtoken::decode_header;
 
 /// Extract the `kid` from a JWT header as a DID URL.
 ///
@@ -15,8 +15,9 @@ pub fn extract_normalized_did_kid_from_jwt(jwt: &str) -> Result<String, anyhow::
 
     let jwt_header = decode_header(jwt).map_err(|e| anyhow::anyhow!("Failed to decode JWT header: {e}"))?;
     let mut key_id = jwt_header
-        .kid
-        .ok_or_else(|| anyhow::anyhow!("Missing 'kid' in JWT header"))?;
+        .kid()
+        .ok_or_else(|| anyhow::anyhow!("Missing 'kid' in JWT header"))?
+        .to_string();
 
     if key_id.starts_with('#') {
         let claims = get_unverified_jwt_claims(&serde_json::json!(jwt))?;

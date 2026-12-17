@@ -31,14 +31,26 @@ For an easy-to-use library that combines all the above specifications, please ch
 
 - [OID4VC-Manager](oid4vc-manager)
 
-### JWT crypto backend
+### JWT signature algorithms
 
-The crates verify JWTs with [`jsonwebtoken`](https://crates.io/crates/jsonwebtoken) but leave its crypto backend to the application.
-Enable exactly one of its `rust_crypto` and `aws_lc_rs` features, or call `jsonwebtoken::crypto::CryptoProvider::install_default()` at startup; otherwise the first JWT verification panics:
+The crates sign and verify JWTs with the JOSE types of [`identity-kit`](https://crates.io/crates/identity-kit).
+`EdDSA`, `ES256` and ML-DSA-44, ML-DSA-65 and ML-DSA-87 ([RFC 9964](https://www.rfc-editor.org/rfc/rfc9964.html)) are always verified.
+Two Cargo features, which every crate of the workspace has under the same name, add to that:
+
+| Feature     | Algorithms       | Default |
+| ----------- | ---------------- | ------- |
+| `secp256k1` | `ES256K`         | on      |
+| `rsa`       | `RS256`, `PS256` | off     |
+
+To verify `RS256` and `PS256`, for example a Request Object of a verifier with an RSA key, enable `rsa` on a crate the application depends on; it reaches `oid4vc-core` from any of them:
 
 ```toml
-jsonwebtoken = { version = "11.1", default-features = false, features = ["rust_crypto"] }
+siopv2 = { version = "<version>", features = ["rsa"] }
 ```
+
+What can be verified is not what is accepted: whoever verifies a JWT lists the algorithms it takes (the relying party for an ID Token, the provider for a Request Object, the credential issuer for a key proof), and a JWT signed with another is refused.
+`RS384`, `RS512`, `PS384`, `PS512` and `ES512` are not verified. `ES384` is verified only by a subject or validator that brings its own `JwsVerifier`: `DefaultVerifier` does not verify it.
+[ADR 0003](docs/adr/0003-identity-kit-jose.md) lists what changed with the move from `jsonwebtoken`.
 
 ## Development
 

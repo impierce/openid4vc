@@ -2,10 +2,10 @@ use crate::authorization_request::{AuthorizationRequestBuilder, AuthorizationReq
 use crate::token::vp_token::VpToken;
 use crate::token::vp_token_validator::DecodedVpToken;
 use anyhow::anyhow;
-use jsonwebtoken::Algorithm;
 use oid4vc_core::Subject;
 use oid4vc_core::SubjectSyntaxType;
 use oid4vc_core::client_metadata::ClientMetadataResource;
+use oid4vc_core::jwt::JwsAlgorithm;
 use oid4vc_core::openid4vc_extension::{OpenID4VC, RequestHandle, ResponseHandle};
 use oid4vc_core::{authorization_response::AuthorizationResponse, openid4vc_extension::Extension};
 use serde::{Deserialize, Serialize};
@@ -49,7 +49,7 @@ impl Extension for OID4VP {
         _extension_parameters: &<Self::RequestHandle as RequestHandle>::Parameters,
         _user_input: &<Self::ResponseHandle as ResponseHandle>::Input,
         _subject_syntax_type: impl TryInto<SubjectSyntaxType>,
-        _signing_algorithm: impl TryInto<Algorithm>,
+        _signing_algorithm: impl TryInto<JwsAlgorithm>,
     ) -> anyhow::Result<Vec<String>> {
         Ok(vec![])
     }
@@ -58,7 +58,7 @@ impl Extension for OID4VP {
     async fn get_relying_party_supported_algorithms(
         client: &reqwest_middleware::ClientWithMiddleware,
         authorization_request: &<Self::RequestHandle as RequestHandle>::Parameters,
-    ) -> anyhow::Result<Vec<Algorithm>> {
+    ) -> anyhow::Result<Vec<JwsAlgorithm>> {
         let client_metadata = match &authorization_request.client_metadata {
             // Fetch the client metadata from the given URI.
             ClientMetadataResource::ClientMetadataUri(client_metadata_uri) => {
@@ -91,7 +91,7 @@ impl Extension for OID4VP {
                         .vc_sd_jwt
                         .and_then(|params| params.sd_jwt_alg_values)
                 })
-                .map(|alg_values| alg_values.into_inner())
+                .map(|alg_values| alg_values.algorithms())
                 .ok_or_else(|| anyhow!("No supported algorithms found")),
             ClientMetadataResource::ClientMetadataUri(_) => {
                 anyhow::bail!("The client metadata at `client_metadata_uri` is itself a `client_metadata_uri`")
@@ -185,6 +185,48 @@ mod tests {
         );
     }
 
+    #[tokio::test]
+    async fn a_verifier_that_lists_no_algorithm_the_library_knows_supports_none() {
+        let algorithms = async |vp_formats_supported: serde_json::Value| {
+            let parameters: AuthorizationRequestParameters = serde_json::from_value(json!({
+                "response_type": "vp_token",
+                "dcql_query": {
+                    "credentials": [{"id": "pid", "format": "dc+sd-jwt", "meta": {"vct_values": ["urn:eudi:pid:1"]}}]
+                },
+                "response_mode": "direct_post",
+                "nonce": "n-0S6_WzA2Mj",
+                "client_metadata": {
+                    "vp_formats_supported": vp_formats_supported,
+                    "subject_syntax_types_supported": ["did:key"]
+                }
+            }))
+            .unwrap();
+            OID4VP::get_relying_party_supported_algorithms(&oid4vc_core::http_client().into(), &parameters)
+                .await
+                .unwrap()
+        };
+
+        // The Wallet has no algorithm to sign with: none is taken in place of the ones the Verifier listed.
+        for vp_formats_supported in [
+            json!({ "jwt_vc_json": { "alg_values": ["RS384", "ES512"] } }),
+            json!({ "dc+sd-jwt": { "sd-jwt_alg_values": ["Ed25519", " ES256"] } }),
+            json!({ "vc+sd-jwt": { "sd-jwt_alg_values": ["none"] } }),
+        ] {
+            assert_eq!(
+                algorithms(vp_formats_supported.clone()).await,
+                vec![],
+                "{vp_formats_supported}"
+            );
+        }
+
+        // The control: the algorithms the library knows, of those the Verifier listed.
+        let listed = json!({ "dc+sd-jwt": { "sd-jwt_alg_values": ["Ed25519", "ES256", "ML-DSA-65"] } });
+        assert_eq!(
+            algorithms(listed).await,
+            vec![JwsAlgorithm::ES256, JwsAlgorithm::MlDsa65]
+        );
+    }
+
     /// A client for the plain `http` mock server on loopback, which the default client refuses. Building the default
     /// client first installs the TLS provider a plain `reqwest::Client` needs.
     fn local_client() -> reqwest_middleware::ClientWithMiddleware {
@@ -222,7 +264,7 @@ mod tests {
             OID4VP::get_relying_party_supported_algorithms(&local_client(), &parameters)
                 .await
                 .unwrap(),
-            vec![Algorithm::ES256, Algorithm::ES384]
+            vec![JwsAlgorithm::ES256, JwsAlgorithm::ES384]
         );
         assert_eq!(
             OID4VP::get_relying_party_supported_syntax_types(&local_client(), &parameters)
