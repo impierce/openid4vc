@@ -71,7 +71,9 @@ already refuses Client Identifiers with these prefixes on that path (impierce/op
    ignored", these prefixes take all Verifier metadata other than the key from it, so the returned
    request carries it unchanged. Its `jwks` are the Verifier's encryption keys, not keys that
    authenticate it.
-9. **`iss` is ignored** (Section 5), and `exp` and `nbf` are checked as on the other paths.
+9. **`iss` is ignored** (Section 5), and `exp` and `nbf` are checked as on the other paths. Both
+   are optional, as OpenID4VP 1.0 requires neither: a Request Object without `exp` never expires,
+   and refusing a replay of it, by its `nonce` or `state`, is the Wallet's.
 
 ## Consequences
 

@@ -120,7 +120,8 @@ pub fn has_x509_prefix(client_id: &str) -> bool {
 /// 6. The signature verifies with the key of the leaf, under the header's algorithm.
 /// 7. The Request Object is an authorization request whose `client_id` is `client_id`, prefix included (OpenID4VP 1.0,
 ///    Section 5.10.1), its `exp` is not past and its `nbf` not to come, as [`crate::Provider::validate_request`]
-///    checks them. Its `iss` is ignored (OpenID4VP 1.0, Section 5).
+///    checks them. Both are optional: without `exp`, the Request Object never expires. Its `iss` is ignored
+///    (OpenID4VP 1.0, Section 5).
 /// 8. `x509_san_dns`: the host of its `redirect_uri` or `response_uri` is the DNS name, and so is the host of the other
 ///    one when the Request Object has both, unless `trust` lets this Client Identifier choose another
 ///    ([`X509Trust::with_any_redirect_uri_for`]). `x509_hash` puts no constraint on them. A Request Object with both is

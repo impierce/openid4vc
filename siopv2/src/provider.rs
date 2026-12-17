@@ -71,7 +71,8 @@ impl Provider {
     /// that is not a DID is not authenticated here: whether to accept either is the caller's decision.
     ///
     /// A Request Object is refused when its `exp` is past or its `nbf` is to come (both optional), as in
-    /// [`Self::validate_request_with_keys`].
+    /// [`Self::validate_request_with_keys`]. A Request Object without `exp` never expires: a replay of it is the
+    /// caller's to refuse, by its `nonce` or `state`.
     ///
     /// A Client Identifier with the `openid_federation:` prefix is refused: its Request Object has to be signed with
     /// the keys of its Trust Chain, see [`Self::validate_request_with_keys`]. So is one with the `x509_san_dns:` or
@@ -113,7 +114,8 @@ impl Provider {
     /// a Trust Chain to a Trust Anchor the caller trusts. The key is chosen as [`oid4vc_core::jwt::decode_with_jwks`]
     /// does; a `kid` is not resolved as a DID URL.
     ///
-    /// The Request Object is refused when its `exp` is past or its `nbf` is to come (both optional). Its `iss` is
+    /// The Request Object is refused when its `exp` is past or its `nbf` is to come (both optional; without `exp`, it
+    /// never expires). Its `iss` is
     /// ignored: "if it is present, the Wallet MUST ignore it" (OpenID4VP 1.0, Section 5). A request without a Request
     /// Object is refused: it carries no signature to verify.
     ///
@@ -417,7 +419,8 @@ fn ensure_not_x509(client_id: &str) -> Result<()> {
 const NOT_BEFORE_LEEWAY_SECONDS: i64 = 60;
 
 /// Refuses a Request Object whose `exp` is past at `now` (seconds since the Unix epoch), or whose `nbf` is to come
-/// (RFC 7519, Sections 4.1.4 and 4.1.5). Both are optional. Its `iss` is not looked at: "if it is present, the Wallet
+/// (RFC 7519, Sections 4.1.4 and 4.1.5). Both are optional: a Request Object without `exp` never expires, and OpenID4VP
+/// 1.0 does not require one. Its `iss` is not looked at: "if it is present, the Wallet
 /// MUST ignore it" (OpenID4VP 1.0, Section 5).
 pub(crate) fn ensure_valid_at(claims: &oid4vc_core::RFC7519Claims, now: i64) -> Result<()> {
     if let Some(exp) = claims.exp {
