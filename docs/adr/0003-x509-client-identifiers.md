@@ -48,8 +48,11 @@ already refuses Client Identifiers with these prefixes on that path (impierce/op
 4. **`response_uri` is held to the `redirect_uri` rule.** Section 5.1 says "The `response_uri`
    value MUST be a value that the client would be permitted to use as `redirect_uri` when following
    the rules defined in Section 5.9", so the host of a `response_uri` (Response Mode `direct_post`
-   and `direct_post.jwt`) has to be the DNS name as well. Only the host is compared, as "FQDN"
-   says: any scheme, port and path. A Request Object with both a `redirect_uri` and a
+   and `direct_post.jwt`) has to be the DNS name as well. The host is compared, as "FQDN" says,
+   whatever the port and path, and the scheme has to be `https`: the Wallet sends the response "via
+   an HTTPS connection" (Section 5.2), and a host is only authenticated over TLS.
+   `X509Trust::allowing_plain_http()` also accepts `http`, for local development, and never
+   another scheme. Both URIs of a Request Object that has both are held to this. A Request Object with both a `redirect_uri` and a
    `response_uri` has both hosts compared, and is then returned: Section 5.1 forbids it, but that
    is a malformed request, not an unauthenticated one, and the Wallet refuses it where it refuses
    it for other prefixes, sending the error response to a URI the certificate covers.

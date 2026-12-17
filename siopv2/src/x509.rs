@@ -37,11 +37,13 @@ pub const MAX_CERTIFICATE_LENGTH: usize = 64 * 1024;
 /// the redirect_uri value. If not, the FQDN of the redirect_uri value MUST match the Client Identifier without the
 /// prefix x509_san_dns:" (OpenID4VP 1.0, Section 5.9.3). [`Self::with_any_redirect_uri_for`] is that list. The same
 /// holds for a `response_uri`, which "MUST be a value that the client would be permitted to use as redirect_uri"
-/// (OpenID4VP 1.0, Section 5.1).
+/// (OpenID4VP 1.0, Section 5.1). These URLs have to be `https`: the Wallet sends the response "via an HTTPS
+/// connection" (OpenID4VP 1.0, Section 5.2). [`Self::allowing_plain_http`] lets a local development setup use `http`.
 #[derive(Clone, Debug)]
 pub struct X509Trust {
     resolver: X509Resolver,
     any_redirect_uri: Vec<String>,
+    plain_http: bool,
 }
 
 impl X509Trust {
@@ -50,7 +52,16 @@ impl X509Trust {
         Self {
             resolver,
             any_redirect_uri: Vec::new(),
+            plain_http: false,
         }
+    }
+
+    /// Accepts an `http` `redirect_uri` or `response_uri` on the DNS name of an `x509_san_dns` client, next to
+    /// `https`, for local development against a Verifier without TLS. No other scheme is accepted. Never for a
+    /// production Wallet: the response would travel in the clear.
+    pub fn allowing_plain_http(mut self) -> Self {
+        self.plain_http = true;
+        self
     }
 
     /// Lets the Verifiers with these Client Identifiers, prefix included (`x509_san_dns:verifier.example`), choose a
@@ -122,8 +133,9 @@ pub fn has_x509_prefix(client_id: &str) -> bool {
 ///    Section 5.10.1), its `exp` is not past and its `nbf` not to come, as [`crate::Provider::validate_request`]
 ///    checks them. Both are optional: without `exp`, the Request Object never expires. Its `iss` is ignored
 ///    (OpenID4VP 1.0, Section 5).
-/// 8. `x509_san_dns`: the host of its `redirect_uri` or `response_uri` is the DNS name, and so is the host of the other
-///    one when the Request Object has both, unless `trust` lets this Client Identifier choose another
+/// 8. `x509_san_dns`: its `redirect_uri` or `response_uri` is an `https` URL (OpenID4VP 1.0, Section 5.2;
+///    `http` too with [`X509Trust::allowing_plain_http`]) on the DNS name, and so is the other one when the Request
+///    Object has both, unless `trust` lets this Client Identifier choose another
 ///    ([`X509Trust::with_any_redirect_uri_for`]). `x509_hash` puts no constraint on them. A Request Object with both is
 ///    not refused here, it is authenticated: refusing it (OpenID4VP 1.0, Section 5.1) is the caller's, which can send
 ///    the error response to a URI the certificate covers.
@@ -296,22 +308,25 @@ fn ensure_redirect_uris_allowed(
     if trust.any_redirect_uri.iter().any(|trusted| trusted == client_id) {
         return Ok(());
     }
-    let on_name =
-        |uri: &url::Url| matches!(uri.host(), Some(url::Host::Domain(host)) if host.eq_ignore_ascii_case(name));
-    ensure!(
-        on_name(request.body.uri.uri()),
-        "The host of the Request Object's `redirect_uri` or `response_uri` is not the Client Identifier's DNS name."
-    );
+    let ensure_allowed = |uri: &url::Url, parameter: &str| {
+        ensure!(
+            uri.scheme() == "https" || (trust.plain_http && uri.scheme() == "http"),
+            "The Request Object's {parameter} is not an `https` URL."
+        );
+        ensure!(
+            matches!(uri.host(), Some(url::Host::Domain(host)) if host.eq_ignore_ascii_case(name)),
+            "The host of the Request Object's {parameter} is not the Client Identifier's DNS name."
+        );
+        Ok(())
+    };
+    ensure_allowed(request.body.uri.uri(), "`redirect_uri` or `response_uri`")?;
     for parameter in ["redirect_uri", "response_uri"] {
         if let Some(value) = request.body.extension.get(parameter) {
             let uri = value
                 .as_str()
                 .and_then(|uri| url::Url::parse(uri).ok())
                 .ok_or_else(|| anyhow!("The Request Object's `{parameter}` is not a URI."))?;
-            ensure!(
-                on_name(&uri),
-                "The host of the Request Object's `{parameter}` is not the Client Identifier's DNS name."
-            );
+            ensure_allowed(&uri, &format!("`{parameter}`"))?;
         }
     }
     Ok(())

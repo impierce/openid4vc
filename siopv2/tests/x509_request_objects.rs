@@ -1052,7 +1052,6 @@ fn a_response_uri_on_another_host_is_refused() {
         "https://sub.verifier.example/post",
         "https://192.0.2.1/post",
         "https://[2001:db8::1]/post",
-        "urn:verifier.example",
     ] {
         let request_object = jws(
             &header("ES256", &["leaf", "intermediate"]),
@@ -1061,6 +1060,98 @@ fn a_response_uri_on_another_host_is_refused() {
         );
         assert_refused(CLIENT_ID, &request_object, "is not the Client Identifier's DNS name");
     }
+}
+
+/// The URLs on the DNS name of the leaf that are no `https` URLs.
+const NOT_HTTPS: [&str; 9] = [
+    "http://verifier.example/post",
+    "evil://verifier.example/post",
+    "javascript://verifier.example/%0aalert(1)",
+    "file://verifier.example/etc/passwd",
+    "data://verifier.example/post",
+    "wss://verifier.example/post",
+    "ftp://verifier.example/post",
+    "HTTP://verifier.example/post",
+    "urn:verifier.example",
+];
+
+#[test]
+fn a_response_uri_that_is_no_https_url_is_refused() {
+    // The Wallet sends the response "via an HTTPS connection" (OpenID4VP 1.0, Section 5.2).
+    for response_uri in NOT_HTTPS {
+        let request_object = jws(
+            &header("ES256", &["leaf", "intermediate"]),
+            &claims(CLIENT_ID, response_uri),
+            &Key::of("leaf"),
+        );
+        assert_refused(CLIENT_ID, &request_object, "is not an `https` URL");
+    }
+}
+
+#[test]
+fn a_redirect_uri_that_is_no_https_url_is_refused() {
+    for redirect_uri in NOT_HTTPS {
+        let mut claims = claims(CLIENT_ID, RESPONSE_URI);
+        let object = claims.as_object_mut().unwrap();
+        object.remove("response_uri");
+        object.insert("response_mode".to_string(), json!("fragment"));
+        object.insert("redirect_uri".to_string(), json!(redirect_uri));
+        let request_object = jws(&header("ES256", &["leaf", "intermediate"]), &claims, &Key::of("leaf"));
+        assert_refused(CLIENT_ID, &request_object, "is not an `https` URL");
+    }
+}
+
+#[test]
+fn a_second_uri_that_is_no_https_url_is_refused() {
+    for uri in NOT_HTTPS {
+        for claims in [
+            claims_with_both(CLIENT_ID, "https://verifier.example/a", uri),
+            claims_with_both(CLIENT_ID, uri, "https://verifier.example/b"),
+        ] {
+            let request_object = jws(&header("ES256", &["leaf", "intermediate"]), &claims, &Key::of("leaf"));
+            assert_refused(CLIENT_ID, &request_object, "is not an `https` URL");
+        }
+    }
+}
+
+#[test]
+fn plain_http_is_accepted_only_when_allowed_and_no_other_scheme_is() {
+    let plain = trust().allowing_plain_http();
+    for claims in [
+        claims(CLIENT_ID, "http://verifier.example:8080/post"),
+        claims_with_both(CLIENT_ID, "http://verifier.example/a", "https://verifier.example/b"),
+        claims_with_both(CLIENT_ID, "https://verifier.example/a", "http://verifier.example/b"),
+    ] {
+        let request_object = jws(&header("ES256", &["leaf", "intermediate"]), &claims, &Key::of("leaf"));
+        assert!(verify(CLIENT_ID, &request_object).is_err(), "{claims}");
+        verify_request_object(CLIENT_ID, &request_object, &plain, NOW).unwrap();
+    }
+    for uri in NOT_HTTPS
+        .iter()
+        .filter(|uri| !uri.to_ascii_lowercase().starts_with("http:"))
+    {
+        let request_object = jws(
+            &header("ES256", &["leaf", "intermediate"]),
+            &claims(CLIENT_ID, uri),
+            &Key::of("leaf"),
+        );
+        let error = verify_request_object(CLIENT_ID, &request_object, &plain, NOW).unwrap_err();
+        assert!(
+            format!("{error:#}").contains("is not an `https` URL"),
+            "{uri}: {error:#}"
+        );
+    }
+    // Still on the DNS name only.
+    let request_object = jws(
+        &header("ES256", &["leaf", "intermediate"]),
+        &claims(CLIENT_ID, "http://attacker.example/post"),
+        &Key::of("leaf"),
+    );
+    let error = verify_request_object(CLIENT_ID, &request_object, &plain, NOW).unwrap_err();
+    assert!(
+        format!("{error:#}").contains("is not the Client Identifier's DNS name"),
+        "{error:#}"
+    );
 }
 
 #[test]
@@ -1240,7 +1331,6 @@ fn a_good_response_uri_next_to_a_redirect_uri_on_another_host_is_refused() {
         "https://attacker.example/a",
         "https://verifier.example.attacker.example/a",
         "https://verifier.example@attacker.example/a",
-        "urn:verifier.example",
     ] {
         let claims = claims_with_both(CLIENT_ID, redirect_uri, "https://verifier.example/b");
         let request_object = jws(&header("ES256", &["leaf", "intermediate"]), &claims, &Key::of("leaf"));
