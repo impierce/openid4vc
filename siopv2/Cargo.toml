@@ -20,9 +20,12 @@ oid4vc-core.workspace = true
 
 anyhow = "1.0.70"
 async-trait = "0.1.68"
+base64 = "0.23"
 chrono.workspace = true
 futures = "0.3"
 getset.workspace = true
+# `x509`: the certificate chains of `x509_san_dns` and `x509_hash` clients (`X509Resolver`).
+identity-kit = { workspace = true, features = ["x509"] }
 is_empty = "0.3.0"
 jsonwebtoken.workspace = true
 monostate.workspace = true
@@ -42,6 +45,7 @@ jsonwebtoken = { workspace = true, features = ["aws_lc_rs"] }
 oid4vc-core = { workspace = true, features = ["test-utils"] }
 
 ed25519-dalek = { version = "3.0.0", features = ["rand_core"] }
-identity-kit.workspace = true
+p256 = { version = "0.14", default-features = false, features = ["ecdsa", "pkcs8", "std"] }
 rand = "0.10"
+sha2 = "0.11"
 wiremock = "0.6.5"

@@ -4,11 +4,13 @@ pub mod provider;
 pub mod relying_party;
 pub mod siopv2;
 pub mod token;
+pub mod x509;
 
 pub use claims::{ClaimRequests, StandardClaimsRequests, StandardClaimsValues};
 pub use provider::Provider;
 pub use relying_party::RelyingParty;
 pub use token::{id_token::IdToken, id_token_builder::IdTokenBuilder};
+pub use x509::{X509Client, X509ClientIdentifier, X509Trust};
 
 use oid4vc_core::JsonObject;
 use serde::{Deserialize, Deserializer};

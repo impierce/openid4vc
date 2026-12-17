@@ -1,0 +1,85 @@
+# ADR 0003: Verifying `x509_san_dns` and `x509_hash` clients
+
+- Status: accepted
+- Date: 2026-12-17
+
+## Context
+
+OpenID4VP 1.0, Section 5.9.3 defines two Client Identifier Prefixes for Verifiers identified by an
+X.509 certificate. The Request Object "MUST be signed with the private key corresponding to the
+public key in the leaf X.509 certificate of the certificate chain added to the request in the `x5c`
+JOSE header", and "the Wallet MUST validate the signature and the trust chain".
+
+- `x509_san_dns:<name>`: the name "MUST be a DNS name and match a `dNSName` Subject Alternative
+  Name (SAN) entry in the leaf certificate". Unless the Wallet trusts the Client Identifier
+  otherwise, "the FQDN of the `redirect_uri` value MUST match the Client Identifier without the
+  prefix".
+- `x509_hash:<hash>`: "the base64url-encoded value of the SHA-256 hash of the DER-encoded X.509
+  certificate".
+- Both: "All Verifier metadata other than the public key MUST be obtained from the
+  `client_metadata` parameter."
+
+The specification leaves to the Wallet which certificates it trusts, and is silent or loose on a
+few points this library has to decide: whether the `redirect_uri` rule covers a `response_uri`,
+how DNS names compare, what a wildcard name matches, and how the caller says which clients may
+choose their `redirect_uri`.
+
+`siopv2::Provider::validate_request` verifies a Request Object with the key its `kid` names, and
+already refuses Client Identifiers with these prefixes on that path (impierce/openid4vc#255).
+
+## Decision
+
+1. **Trust anchors come from the caller.** `X509Trust` wraps an identity-kit `X509Resolver`,
+   built from the anchors the Wallet configures; the library ships none and never falls back to the
+   Web PKI roots of the TLS client. Chain validation is identity-kit's (`rustls-webpki`): signatures,
+   validity periods, CA and path length constraints, name constraints on DNS names, key usage, a
+   leaf that is neither a CA nor self-signed, at most ten certificates.
+2. **A separate entry point.** `Provider::validate_request_with_x509(request, &X509Trust)` verifies
+   requests of these two prefixes and refuses every other prefix; `validate_request` refuses these
+   two, signed or not, so a caller cannot verify an X.509 client by accident without trust anchors.
+   It returns the request and an `X509Client`: the DNS name or hash the certificate authenticated,
+   the leaf certificate and the chain, for the Wallet to show and record. The verification itself is
+   the pure function `x509::verify_request_object(client_id, request_object, &trust, now)`, which
+   the provider calls after fetching a `request_uri`.
+3. **Only `x5c` is looked at.** A `kid`, `jwk`, `jku` or `x5u` header is ignored; a Request Object
+   without `x5c` is refused, and so is a request without a Request Object. The JWS is decoded and
+   verified with identity-kit's JOSE types (`CompactJws`, `DefaultVerifier`): asymmetric algorithms
+   only, no `crit`, the algorithm has to fit the leaf's key.
+4. **`response_uri` is held to the `redirect_uri` rule.** Section 5.1 says "The `response_uri`
+   value MUST be a value that the client would be permitted to use as `redirect_uri` when following
+   the rules defined in Section 5.9", so the host of a `response_uri` (Response Mode `direct_post`
+   and `direct_post.jwt`) has to be the DNS name as well. Only the host is compared, as "FQDN"
+   says: any scheme, port and path. A Request Object with both a `redirect_uri` and a
+   `response_uri` is refused, so that no URI the rule did not check reaches the Wallet.
+5. **Trusting a Client Identifier is a list.** `X509Trust::with_any_redirect_uri_for(client_ids)`
+   names the Client Identifiers, prefix included and compared as written, that may choose another
+   host. The Wallet decides how it establishes that trust; the certificate still has to
+   authenticate the identifier.
+6. **DNS names.** The Client Identifier has to be a DNS name in the preferred name syntax of a
+   `dNSName` (letters, digits, hyphens; no trailing dot, no wildcard, no port, not an IPv4
+   address; an internationalized name in its `xn--` form). It compares with the SAN entries
+   ASCII-case-insensitively (RFC 5280, Section 7.2), and is returned in lower case so that a Wallet
+   records one spelling per Verifier. A wildcard SAN matches nothing, as in identity-kit's
+   `X509Certificate::binds`: Section 5.9.3 asks for a matching entry, not RFC 6125 matching. A
+   subject common name, an IP address and a URI entry are no DNS names.
+7. **Hashes are compared as written.** The identifier has to be exactly the 43 characters of
+   base64url without padding of the SHA-256 hash of the leaf's DER; padded, standard base64 or hex
+   forms are refused.
+8. **`client_metadata` is kept.** Unlike `openid_federation`, whose `client_metadata` "MUST be
+   ignored", these prefixes take all Verifier metadata other than the key from it, so the returned
+   request carries it unchanged. Its `jwks` are the Verifier's encryption keys, not keys that
+   authenticate it.
+9. **`iss` is ignored** (Section 5), and `exp` and `nbf` are checked as on the other paths.
+
+## Consequences
+
+- Breaking for a caller that accepted an unsigned request, or a DID-signed Request Object, under
+  these prefixes through `validate_request`: neither authenticated the client.
+- A Wallet supporting X.509 Verifiers configures trust anchors and dispatches on the prefix:
+  `validate_request_with_x509` for these two, `validate_request_with_keys` for `openid_federation`,
+  `validate_request` for the rest.
+- Revocation (CRL, OCSP) is not checked, as identity-kit does not; a Wallet that needs it checks
+  the returned chain itself.
+- ES384 is not verified by identity-kit's `DefaultVerifier`, so a Verifier with a P-384 leaf is
+  refused until it is.
+- `verifier_attestation` is still unverified and refused on the `kid` path.

@@ -1,3 +1,4 @@
+use crate::x509::{X509Client, X509Trust};
 use anyhow::Result;
 use jsonwebtoken::{Algorithm, jwk::JwkSet};
 use oid4vc_core::utils::form_urlencoded::to_form_urlencoded_string;
@@ -73,7 +74,9 @@ impl Provider {
     /// [`Self::validate_request_with_keys`].
     ///
     /// A Client Identifier with the `openid_federation:` prefix is refused: its Request Object has to be signed with
-    /// the keys of its Trust Chain, see [`Self::validate_request_with_keys`].
+    /// the keys of its Trust Chain, see [`Self::validate_request_with_keys`]. So is one with the `x509_san_dns:` or
+    /// `x509_hash:` prefix, signed or not: its Request Object has to be signed with the key of its certificate, see
+    /// [`Self::validate_request_with_x509`].
     #[tracing::instrument(level = "debug", err, skip(self, authorization_request))]
     pub async fn validate_request(&self, authorization_request: String) -> Result<AuthorizationRequest<Object>> {
         tracing::debug!("Validating SIOPv2 authorization request");
@@ -81,15 +84,20 @@ impl Provider {
             && let Ok(authorization_request) = authorization_request.parse::<AuthorizationRequest<Object>>()
         {
             ensure_not_federation(&authorization_request.body.client_id)?;
+            ensure_not_x509(&authorization_request.body.client_id)?;
             tracing::info!(client_id = %authorization_request.body.client_id, "Successfully validated SIOPv2 authorization request");
             return Ok(authorization_request);
         }
         let validator = Validator::Subject(self.subject.clone());
         self.validate_request_object(authorization_request, async |client_id, request_object| {
             ensure_not_federation(&client_id)?;
+            ensure_not_x509(&client_id)?;
             ensure_signed_by_client(&request_object, &client_id)?;
             let authorization_request: AuthorizationRequest<Object> = validator.decode(request_object).await?;
-            ensure_valid_now(&authorization_request.body.rfc7519_claims)?;
+            ensure_valid_at(
+                &authorization_request.body.rfc7519_claims,
+                chrono::Utc::now().timestamp(),
+            )?;
             Ok(authorization_request)
         })
         .await
@@ -135,7 +143,10 @@ impl Provider {
                 // The claims are left out of the error: they are the verifier's request.
                 let authorization_request: AuthorizationRequest<Object> = serde_json::from_value(claims)
                     .map_err(|_| anyhow::anyhow!("The Request Object is not an authorization request."))?;
-                ensure_valid_now(&authorization_request.body.rfc7519_claims)?;
+                ensure_valid_at(
+                    &authorization_request.body.rfc7519_claims,
+                    chrono::Utc::now().timestamp(),
+                )?;
                 Ok(authorization_request)
             })
             .await?;
@@ -144,6 +155,46 @@ impl Provider {
             extension.remove("client_metadata_uri");
         }
         Ok(authorization_request)
+    }
+
+    /// Like [`Self::validate_request`], for a Client Identifier with the `x509_san_dns:` or `x509_hash:` prefix
+    /// ([OpenID4VP 1.0, Section 5.9.3](https://openid.net/specs/openid-4-verifiable-presentations-1_0.html#section-5.9.3)):
+    /// the Request Object is verified with the key of the leaf certificate in its `x5c` header, once the chain
+    /// validates against the trust anchors of `trust`, as [`crate::x509::verify_request_object`] describes. Returns
+    /// the request together with its Verifier: the DNS name or hash the certificate authenticates, and the
+    /// certificates.
+    ///
+    /// A request without a Request Object is refused, as is a Client Identifier with any other prefix: "The request
+    /// MUST be signed with the private key corresponding to the public key in the leaf X.509 certificate". A `kid` in
+    /// the Request Object is never resolved. Parameters repeated outside the Request Object are ignored, as in
+    /// [`Self::validate_request`].
+    #[tracing::instrument(level = "debug", err, skip(self, authorization_request, trust))]
+    pub async fn validate_request_with_x509(
+        &self,
+        authorization_request: String,
+        trust: &X509Trust,
+    ) -> Result<(AuthorizationRequest<Object>, X509Client)> {
+        tracing::debug!("Validating SIOPv2 authorization request of a client with an X.509 certificate");
+        anyhow::ensure!(
+            has_request_object(&authorization_request),
+            "The authorization request has no Request Object; a client with an X.509 Client Identifier Prefix signs its \
+             requests."
+        );
+        let mut client = None;
+        let authorization_request = self
+            .validate_request_object(authorization_request, async |client_id, request_object| {
+                let (authorization_request, verified) = crate::x509::verify_request_object(
+                    &client_id,
+                    &request_object,
+                    trust,
+                    chrono::Utc::now().timestamp(),
+                )?;
+                client = Some(verified);
+                Ok(authorization_request)
+            })
+            .await?;
+        let client = client.ok_or_else(|| anyhow::anyhow!("The Request Object has not been verified."))?;
+        Ok((authorization_request, client))
     }
 
     /// Reads the Request Object of a request passed by value (`request`) or by reference (`request_uri`), checks its
@@ -269,15 +320,18 @@ impl Provider {
 /// Parameter is not present or does not have the value oauth-authz-req+jwt" (OpenID4VP 1.0, Section 5; RFC 9101,
 /// Section 10.8). Compared as a media type (RFC 7515, Section 4.1.9): case-insensitively, `application/` optional.
 fn ensure_request_object_typ(request_object: &str) -> Result<()> {
-    let header = jsonwebtoken::decode_header(request_object)?;
-    let typ = header.typ.as_deref().map(str::to_ascii_lowercase);
-    let typ = typ
+    ensure_typ(jsonwebtoken::decode_header(request_object)?.typ.as_deref())
+}
+
+/// Refuses a Request Object whose `typ` is `typ`, unless it is `oauth-authz-req+jwt`, as [`ensure_request_object_typ`].
+pub(crate) fn ensure_typ(typ: Option<&str>) -> Result<()> {
+    let lowercase = typ.map(str::to_ascii_lowercase);
+    let media_type = lowercase
         .as_deref()
         .map(|typ| typ.strip_prefix("application/").unwrap_or(typ));
     anyhow::ensure!(
-        typ == Some("oauth-authz-req+jwt"),
-        "The Request Object's typ is {:?}, not \"oauth-authz-req+jwt\"; it is not processed.",
-        header.typ
+        media_type == Some("oauth-authz-req+jwt"),
+        "The Request Object's typ is {typ:?}, not \"oauth-authz-req+jwt\"; it is not processed."
     );
     Ok(())
 }
@@ -348,13 +402,25 @@ fn ensure_not_federation(client_id: &str) -> Result<()> {
     Ok(())
 }
 
+/// Refuses an `x509_san_dns:` or `x509_hash:` Client Identifier on a path that does not verify Request Objects under
+/// `x5c`: anyone could send a request in the name of any DNS name or certificate.
+fn ensure_not_x509(client_id: &str) -> Result<()> {
+    anyhow::ensure!(
+        !crate::x509::has_x509_prefix(client_id),
+        "A Client Identifier with an X.509 prefix is not authenticated by the key the `kid` names, nor without a \
+         signature: its Request Object is verified with the key of its certificate, see \
+         `Provider::validate_request_with_x509`."
+    );
+    Ok(())
+}
+
 /// How far the `nbf` of a Request Object may lie ahead of the wallet's clock, which can run behind the Verifier's.
 const NOT_BEFORE_LEEWAY_SECONDS: i64 = 60;
 
-/// Refuses a Request Object whose `exp` is past, or whose `nbf` is to come (RFC 7519, Sections 4.1.4 and 4.1.5). Both
-/// are optional. Its `iss` is not looked at: "if it is present, the Wallet MUST ignore it" (OpenID4VP 1.0, Section 5).
-fn ensure_valid_now(claims: &oid4vc_core::RFC7519Claims) -> Result<()> {
-    let now = chrono::Utc::now().timestamp();
+/// Refuses a Request Object whose `exp` is past at `now` (seconds since the Unix epoch), or whose `nbf` is to come
+/// (RFC 7519, Sections 4.1.4 and 4.1.5). Both are optional. Its `iss` is not looked at: "if it is present, the Wallet
+/// MUST ignore it" (OpenID4VP 1.0, Section 5).
+pub(crate) fn ensure_valid_at(claims: &oid4vc_core::RFC7519Claims, now: i64) -> Result<()> {
     if let Some(exp) = claims.exp {
         anyhow::ensure!(exp > now, "The Request Object has expired; it is not processed.");
     }
@@ -1007,9 +1073,10 @@ mod tests {
 
     /// The futures can be awaited where a `Send` future is needed, as in a wallet's reducers.
     #[allow(dead_code)]
-    fn validation_futures_are_send(provider: &Provider, jwks: JwkSet) {
+    fn validation_futures_are_send(provider: &Provider, jwks: JwkSet, trust: &X509Trust) {
         fn send<T: Send>(_: T) {}
         send(provider.validate_request(String::new()));
         send(provider.validate_request_with_keys(String::new(), async move |_| Ok(jwks)));
+        send(provider.validate_request_with_x509(String::new(), trust));
     }
 }
