@@ -1,7 +1,7 @@
 use std::{collections::HashMap, fs::File};
 
 use futures::executor::block_on;
-use jsonwebtoken::{Algorithm, Header};
+use identity_kit::jose::{JwsAlgorithm, JwsHeader};
 use oid4vc_core::{authentication::subject::SigningSubject, generate_authorization_code, jwt};
 use oid4vc_manager::storage::Storage;
 use oid4vci::{
@@ -120,7 +120,7 @@ impl Storage for MemoryStorage {
                     credential: block_on(async {
                         jwt::encode(
                             signer.clone(),
-                            Header::new(Algorithm::EdDSA),
+                            JwsHeader::new(JwsAlgorithm::EdDSA).with_typ("JWT"),
                             VerifiableCredentialJwt::builder()
                                 .sub(subject_did.clone())
                                 .iss(issuer_did.clone())

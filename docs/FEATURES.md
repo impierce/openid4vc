@@ -22,6 +22,8 @@ Specification versions tracked: [OID4VCI 1.0][oid4vci] (final, 16 September 2025
 | ---------------------------------------------------------------------------------------- | :----: | ------------- | ------------------------------------------- | ----- |
 | `Sign`, `Verify`, `Subject`, `ExternalSign` traits; `Validator` decoding JWTs by `kid`   |   ✅   |               | [RFC 7515][rfc7515], [RFC 7519][rfc7519]    |       |
 | Multiple signing algorithms per subject (`algorithm` on every `Sign` call)               |   ✅   |               |                                             | [#76](https://github.com/impierce/openid4vc/pull/76) |
+| JWTs signed and verified with identity-kit's JOSE types by `kid`: `EdDSA`, `ES256`, `ES256K`, ML-DSA-44, ML-DSA-65, ML-DSA-87 (`ES256K` with `secp256k1`, `RS256` and `PS256` with `rsa`), and only with an algorithm the caller accepts |   ✅   | `secp256k1` (default), `rsa` | [RFC 7518][rfc7518], [RFC 8037][rfc8037], [RFC 9964][rfc9964] |       |
+| ML-DSA keys in the `jwk` header of a JWT (`AKP` key type: `kty`, `alg`, `pub`), the key of the parameter set the JWT is signed with |   ✅   |               | [RFC 9964][rfc9964]                         |       |
 | `SubjectSyntaxType`: DID methods with optional namespace, JWK thumbprint                 |   ✅   |               | [SIOPv2, Relying Party Registration Metadata][siopv2], [RFC 7638][rfc7638]  | [#75](https://github.com/impierce/openid4vc/pull/75) |
 | `AuthorizationRequest<Body>`: object, by value (`request`), by reference (`request_uri`) |   ✅   |               | [RFC 9101][rfc9101]                         |       |
 | `Extension` / `RequestHandle` / `ResponseHandle` plug-in mechanism, `Generic` fallback   |   ✅   |               |                                             |       |
@@ -69,8 +71,8 @@ Specification versions tracked: [OID4VCI 1.0][oid4vci] (final, 16 September 2025
 | Nonce endpoint (`NonceResponse`, wallet client)                                         |   ✅   |               | [OID4VCI, Nonce Endpoint][oid4vci]                          |       |
 | Credential Request by `credential_identifier` or `credential_configuration_id`          |   ✅   |               | [OID4VCI, Credential Request][oid4vci]                        |       |
 | `jwt` key proof: build, sign, validate (`CredentialIssuer::validate_proofs`)            |   ✅   |               | [OID4VCI, Key Proof Types: `jwt`][oid4vci]                    |       |
-| `jwt` key proof with a `jwk` header: built by the Wallet for an issuer binding to `jwk`  |   ✅   |               | [OID4VCI, Key Proof Types: `jwt`][oid4vci]                    |       |
-| `jwt` key proof with a `jwk` header: validated for a Credential Configuration binding to `jwk` (`CredentialIssuer::validate_proofs_for_configuration`) |   ✅   |               | [OID4VCI, Key Proof Types: `jwt`][oid4vci]                    |       |
+| `jwt` key proof with a `jwk` header: built by the Wallet for an issuer binding to `jwk`, with an Ed25519, a P-256 or an ML-DSA key |   ✅   |               | [OID4VCI, Key Proof Types: `jwt`][oid4vci], [RFC 9964][rfc9964] |       |
+| `jwt` key proof with a `jwk` header: validated for a Credential Configuration binding to `jwk` (`CredentialIssuer::validate_proofs_for_configuration`), with an Ed25519, a P-256 or an ML-DSA key |   ✅   |               | [OID4VCI, Key Proof Types: `jwt`][oid4vci], [RFC 9964][rfc9964] |       |
 | `jwt` key proof with an `x5c` header                                                     |   ⬜   |               | [OID4VCI, Key Proof Types: `jwt`][oid4vci]                    |       |
 | Batch issuance: multiple proofs, `batch_credential_issuance` metadata                   |   ✅   |               | [OID4VCI, Credential Request; Credential Issuer Metadata][oid4vci]               |       |
 | `di_vp` and `attestation` key proof types, key attestations                             |   ⬜   |               | [OID4VCI, Key Proof Types][oid4vci]                      |       |
@@ -209,3 +211,4 @@ Specification versions tracked: [OID4VCI 1.0][oid4vci] (final, 16 September 2025
 [rfc9101]: https://www.rfc-editor.org/rfc/rfc9101
 [rfc9126]: https://www.rfc-editor.org/rfc/rfc9126
 [rfc9396]: https://www.rfc-editor.org/rfc/rfc9396
+[rfc9964]: https://www.rfc-editor.org/rfc/rfc9964

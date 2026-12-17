@@ -49,7 +49,7 @@ has no `!`, and the release pull request lists what it found.
 ## Public dependencies
 
 A crate's public API includes types and traits of other crates: identity-kit's `Did`,
-`KeyStore` and `X509Resolver` (re-exported by `siopv2::x509`), `jsonwebtoken`'s `Algorithm`, `url::Url`, and for the protocol crates `oid4vc-core`'s
+`KeyStore`, `JwsAlgorithm`, `Jwk` and `X509Resolver` (re-exported by `siopv2::x509`), `url::Url`, and for the protocol crates `oid4vc-core`'s
 `Subject` or `Extension`. When one of those crates gets an incompatible update (identity-kit 0.2 →
 0.3, or `oid4vc-core` 0.2 → 0.3), code that passes the old types to the crate no longer compiles,
 so the crate needs a breaking release too, even if none of its files changed. Neither release-plz

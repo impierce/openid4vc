@@ -14,9 +14,9 @@ async-trait = "0.1"
 base64 = "0.23"
 futures = "0.3"
 identity-kit = { version = "0.7.0", default-features = false, features = ["did-key", "vc"] }
-jsonwebtoken = { version = "12.0", default-features = false, features = ["rust_crypto"] }
 libfuzzer-sys = "0.4"
-oid4vc-core = { path = "../oid4vc-core" }
+# `rsa`: the RS256 seed of `jwt_verification` gets past the signature check.
+oid4vc-core = { path = "../oid4vc-core", features = ["rsa"] }
 oid4vci = { path = "../oid4vci" }
 oid4vp = { path = "../oid4vp" }
 # Signs the payloads of `x509_request_object` with the key of the test leaf.
@@ -66,6 +66,13 @@ bench = false
 [[bin]]
 name = "jwt"
 path = "fuzz_targets/jwt.rs"
+test = false
+doc = false
+bench = false
+
+[[bin]]
+name = "jwt_verification"
+path = "fuzz_targets/jwt_verification.rs"
 test = false
 doc = false
 bench = false

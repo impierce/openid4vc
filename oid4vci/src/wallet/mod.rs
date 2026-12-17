@@ -21,9 +21,9 @@ use crate::proof::{ProofKeyReference, ProofType};
 use crate::proofs::Proofs;
 use crate::{credential_response::CredentialResponse, token_request::TokenRequest, token_response::TokenResponse};
 use anyhow::{Context as _, Result, anyhow};
-use jsonwebtoken::Algorithm;
 use oid4vc_core::SubjectSyntaxType;
 use oid4vc_core::authentication::subject::SigningSubject;
+use oid4vc_core::jwt::JwsAlgorithm;
 use oid4vc_core::utils::form_urlencoded::to_form_urlencoded_string;
 use reqwest::Url;
 use reqwest::header::{CONTENT_LENGTH, CONTENT_TYPE, HeaderValue};
@@ -37,7 +37,7 @@ pub struct Wallet {
     pub subject: SigningSubject,
     pub supported_subject_syntax_types: Vec<SubjectSyntaxType>,
     pub client: ClientWithMiddleware,
-    pub proof_signing_alg_values_supported: Vec<Algorithm>,
+    pub proof_signing_alg_values_supported: Vec<JwsAlgorithm>,
 }
 
 // TODO: Move everything related to pushed authorization response to a separate module?
@@ -63,7 +63,7 @@ impl Wallet {
     pub fn new(
         subject: SigningSubject,
         supported_subject_syntax_types: Vec<impl TryInto<SubjectSyntaxType>>,
-        proof_signing_alg_values_supported: Vec<Algorithm>,
+        proof_signing_alg_values_supported: Vec<JwsAlgorithm>,
     ) -> anyhow::Result<Self> {
         let client = with_retries(ClientBuilder::new(oid4vc_core::http_client()).with(oid4vc_core::PublicHosts));
         Ok(Self {
@@ -384,11 +384,12 @@ impl Wallet {
         &self,
         credential_configuration: &CredentialConfigurationsSupportedObject,
         key_reference: ProofKeyReference,
-    ) -> Result<Algorithm> {
+    ) -> Result<JwsAlgorithm> {
         let proof_types_supported = &credential_configuration.proof_types_supported;
 
         // A proof that names its key by `jwk` carries the key itself, and only the keys of some algorithms can be
-        // written as one: the Wallet's other algorithms are left out, in the Wallet's order of preference.
+        // written as one (EdDSA, ES256 and ML-DSA): the Wallet's other algorithms are left out, in the Wallet's
+        // order of preference.
         let mut wallet_algorithms = self.proof_signing_alg_values_supported.iter().filter(|algorithm| {
             key_reference == ProofKeyReference::Kid || oid4vc_core::jwt::JWK_ALGORITHMS.contains(algorithm)
         });
@@ -400,7 +401,7 @@ impl Wallet {
                 .ok_or(anyhow::anyhow!("Wallet does not support any signing algorithms"))
                 .cloned()?;
             tracing::debug!(
-                ?default_alg,
+                %default_alg,
                 "Issuer specified no proof types, using wallet default signing algorithm"
             );
             return Ok(default_alg);
@@ -422,16 +423,14 @@ impl Wallet {
         // Return the first signing algorithm that matches any of the Credential Issuer's supported signing algorithms.
         let selected = wallet_algorithms
             .find(|supported_algorithm| {
-                // Since `Algorithm` does not implement `Display`, we need to use `Debug` in order to convert it to a `String`.
-                let supported_algorithm_str = format!("{supported_algorithm:?}");
                 credential_issuer_proof_signing_alg_values_supported
-                    .contains(&AlgIdentifier::String(supported_algorithm_str))
+                    .contains(&AlgIdentifier::String(supported_algorithm.to_string()))
             })
             .cloned();
 
         match selected {
             Some(algorithm) => {
-                tracing::debug!(?algorithm, "Selected proof signing algorithm");
+                tracing::debug!(%algorithm, "Selected proof signing algorithm");
                 Ok(algorithm)
             }
             None => Err(anyhow::anyhow!("No matching supported signing algorithms found.")),
@@ -570,7 +569,7 @@ impl Wallet {
         let signing_algorithm = self.select_signing_algorithm(credential_configuration, key_reference)?;
         let subject_syntax_type = self.select_subject_syntax_type(credential_configuration)?;
         tracing::debug!(
-            ?signing_algorithm,
+            %signing_algorithm,
             %subject_syntax_type,
             ?key_reference,
             "Selected proof signing algorithm, syntax type and key reference"
@@ -631,7 +630,7 @@ impl Wallet {
         if key_reference == ProofKeyReference::Kid
             && let Ok((kid, alg)) = oid4vc_core::jwt::extract_header(&jwt_string)
         {
-            tracing::debug!(%kid, ?alg, "Proof JWT header parameters");
+            tracing::debug!(%kid, %alg, "Proof JWT header parameters");
         }
 
         let response = self
@@ -892,7 +891,7 @@ pub mod tests {
         let wallet: Wallet = Wallet::new(
             Arc::new(TestSubject::default()),
             vec!["did:test"],
-            vec![Algorithm::EdDSA],
+            vec![JwsAlgorithm::EdDSA],
         )
         .unwrap();
         let key_reference =
@@ -913,7 +912,7 @@ pub mod tests {
         let wallet: Wallet = Wallet::new(
             Arc::new(TestSubject::default()),
             vec!["did:test:namespace"],
-            vec![Algorithm::EdDSA],
+            vec![JwsAlgorithm::EdDSA],
         )
         .unwrap();
         assert_eq!(
@@ -929,7 +928,12 @@ pub mod tests {
     #[test]
     fn subject_syntax_type_is_one_the_issuer_binds_to_whenever_the_key_is_named_by_kid_for_it() {
         let wallet_with = |syntax_types: Vec<&str>| -> Wallet {
-            Wallet::new(Arc::new(TestSubject::default()), syntax_types, vec![Algorithm::EdDSA]).unwrap()
+            Wallet::new(
+                Arc::new(TestSubject::default()),
+                syntax_types,
+                vec![JwsAlgorithm::EdDSA],
+            )
+            .unwrap()
         };
         let selected = |wallet: &Wallet, binding_methods: &[&str]| {
             let configuration = CredentialConfigurationsSupportedObject {
@@ -986,7 +990,7 @@ pub mod tests {
         let wallet: Wallet = Wallet::new(
             Arc::new(TestSubject::default()),
             vec!["did:test"],
-            vec![Algorithm::EdDSA],
+            vec![JwsAlgorithm::EdDSA],
         )
         .unwrap()
         .with_http_client(local_http_client());
@@ -1016,7 +1020,7 @@ pub mod tests {
         let wallet = Wallet::new(
             Arc::new(TestSubject::default()),
             vec!["did:test"],
-            vec![Algorithm::EdDSA],
+            vec![JwsAlgorithm::EdDSA],
         )
         .unwrap();
 
@@ -1033,7 +1037,7 @@ pub mod tests {
         let wallet: Wallet = Wallet::new(
             Arc::new(TestSubject::default()),
             vec!["did:test"],
-            vec![Algorithm::EdDSA],
+            vec![JwsAlgorithm::EdDSA],
         )
         .unwrap();
         for (credential_offer_uri, cause) in [
@@ -1066,7 +1070,7 @@ pub mod tests {
         let wallet = Wallet::new(
             Arc::new(TestSubject::default()),
             vec!["did:test"],
-            vec![Algorithm::EdDSA],
+            vec![JwsAlgorithm::EdDSA],
         )
         .unwrap()
         .with_http_client(reqwest::Client::builder().default_headers(headers).build().unwrap());
@@ -1089,7 +1093,7 @@ pub mod tests {
         let wallet: Wallet = Wallet::new(
             Arc::new(TestSubject::default()),
             vec!["did:test"],
-            vec![Algorithm::EdDSA],
+            vec![JwsAlgorithm::EdDSA],
         )
         .unwrap()
         .with_http_client(local_http_client());
@@ -1133,7 +1137,7 @@ pub mod tests {
         let requests = mock_server.received_requests().await.unwrap();
         let request: serde_json::Value = serde_json::from_slice(&requests[0].body).unwrap();
         let proof = request["proofs"]["jwt"][0].as_str().unwrap();
-        let claims: serde_json::Value = jsonwebtoken::dangerous::insecure_decode_claims(proof).unwrap();
+        let claims = oid4vc_core::utils::jwt::get_unverified_jwt_claims(&serde_json::json!(proof)).unwrap();
         claims["aud"].clone()
     }
 
@@ -1166,7 +1170,7 @@ pub mod tests {
         let wallet: Wallet = Wallet::new(
             Arc::new(TestSubject::default()),
             vec!["did:test"],
-            vec![Algorithm::EdDSA],
+            vec![JwsAlgorithm::EdDSA],
         )
         .unwrap()
         .with_http_client(local_http_client());
@@ -1276,7 +1280,7 @@ pub mod tests {
         let wallet: Wallet = Wallet::new(
             Arc::new(TestSubject::default()),
             vec!["did:test"],
-            vec![Algorithm::EdDSA],
+            vec![JwsAlgorithm::EdDSA],
         )
         .unwrap();
 
@@ -1289,7 +1293,7 @@ pub mod tests {
             )
             .unwrap();
 
-        assert_eq!(signing_algorithm, Algorithm::EdDSA);
+        assert_eq!(signing_algorithm, JwsAlgorithm::EdDSA);
     }
 
     #[test]
@@ -1298,7 +1302,7 @@ pub mod tests {
         let wallet: Wallet = Wallet::new(
             Arc::new(TestSubject::default()),
             vec!["did:test"],
-            vec![Algorithm::EdDSA],
+            vec![JwsAlgorithm::EdDSA],
         )
         .unwrap();
 
@@ -1328,7 +1332,7 @@ pub mod tests {
         let wallet: Wallet = Wallet::new(
             Arc::new(TestSubject::default()),
             vec!["did:test"],
-            vec![Algorithm::EdDSA],
+            vec![JwsAlgorithm::EdDSA],
         )
         .unwrap();
 
@@ -1349,7 +1353,7 @@ pub mod tests {
             )
             .unwrap();
 
-        assert_eq!(signing_algorithm, Algorithm::EdDSA);
+        assert_eq!(signing_algorithm, JwsAlgorithm::EdDSA);
     }
 
     #[test]
@@ -1358,7 +1362,7 @@ pub mod tests {
         let wallet: Wallet = Wallet::new(
             Arc::new(TestSubject::default()),
             vec!["did:test"],
-            vec![Algorithm::RS256, Algorithm::ES256],
+            vec![JwsAlgorithm::RS256, JwsAlgorithm::ES256],
         )
         .unwrap();
         let taking = |algorithms: &[&str]| CredentialConfigurationsSupportedObject {
@@ -1379,16 +1383,424 @@ pub mod tests {
 
         // A `kid` proof keeps the Wallet's order of preference.
         let both = taking(&["RS256", "ES256"]);
-        assert_eq!(select(&both, ProofKeyReference::Kid).unwrap(), Algorithm::RS256);
-        assert_eq!(select(&both, ProofKeyReference::Jwk).unwrap(), Algorithm::ES256);
+        assert_eq!(select(&both, ProofKeyReference::Kid).unwrap(), JwsAlgorithm::RS256);
+        assert_eq!(select(&both, ProofKeyReference::Jwk).unwrap(), JwsAlgorithm::ES256);
 
         // Also when the Credential Issuer names no algorithms.
         let any = CredentialConfigurationsSupportedObject::default();
-        assert_eq!(select(&any, ProofKeyReference::Kid).unwrap(), Algorithm::RS256);
-        assert_eq!(select(&any, ProofKeyReference::Jwk).unwrap(), Algorithm::ES256);
+        assert_eq!(select(&any, ProofKeyReference::Kid).unwrap(), JwsAlgorithm::RS256);
+        assert_eq!(select(&any, ProofKeyReference::Jwk).unwrap(), JwsAlgorithm::ES256);
 
         // An issuer taking only the other algorithm gets no `jwk` proof.
         assert!(select(&taking(&["RS256"]), ProofKeyReference::Jwk).is_err());
+    }
+
+    #[test]
+    fn select_signing_algorithm_takes_ml_dsa_when_the_wallet_and_the_issuer_list_it() {
+        let wallet_preferring = |algorithms: Vec<JwsAlgorithm>| -> Wallet {
+            Wallet::new(Arc::new(TestSubject::default()), vec!["did:test"], algorithms).unwrap()
+        };
+        let taking = |algorithms: &[&str]| CredentialConfigurationsSupportedObject {
+            proof_types_supported: HashMap::from_iter(vec![(
+                ProofType::Jwt,
+                KeyProofMetadata {
+                    proof_signing_alg_values_supported: algorithms
+                        .iter()
+                        .map(|algorithm| AlgIdentifier::String(algorithm.to_string()))
+                        .collect(),
+                },
+            )]),
+            ..Default::default()
+        };
+
+        // The Wallet's order of preference decides, whatever the order of the Credential Issuer's list.
+        let post_quantum_first = wallet_preferring(vec![JwsAlgorithm::MlDsa65, JwsAlgorithm::EdDSA]);
+        for listed in [&["EdDSA", "ML-DSA-65"], &["ML-DSA-65", "EdDSA"]] {
+            assert_eq!(
+                post_quantum_first
+                    .select_signing_algorithm(&taking(listed), ProofKeyReference::Kid)
+                    .unwrap(),
+                JwsAlgorithm::MlDsa65
+            );
+        }
+        let classical_first = wallet_preferring(vec![JwsAlgorithm::EdDSA, JwsAlgorithm::MlDsa87]);
+        for (listed, selected) in [
+            (&["ML-DSA-87"][..], JwsAlgorithm::MlDsa87),
+            (&["ML-DSA-87", "EdDSA"][..], JwsAlgorithm::EdDSA),
+        ] {
+            assert_eq!(
+                classical_first
+                    .select_signing_algorithm(&taking(listed), ProofKeyReference::Kid)
+                    .unwrap(),
+                selected
+            );
+        }
+
+        // Another parameter set is another algorithm.
+        assert!(
+            wallet_preferring(vec![JwsAlgorithm::MlDsa44])
+                .select_signing_algorithm(&taking(&["ML-DSA-65", "ML-DSA-87"]), ProofKeyReference::Kid)
+                .is_err()
+        );
+    }
+
+    /// A proof that names its key by `jwk` is signed with ML-DSA under the same rule as one that names it by `kid`:
+    /// the first algorithm of the Wallet that the Credential Issuer lists.
+    #[test]
+    fn select_signing_algorithm_takes_ml_dsa_for_a_jwk_proof_when_the_wallet_and_the_issuer_list_it() {
+        let wallet_preferring = |algorithms: Vec<JwsAlgorithm>| -> Wallet {
+            Wallet::new(Arc::new(TestSubject::default()), vec!["did:test"], algorithms).unwrap()
+        };
+        let taking = |algorithms: &[&str]| CredentialConfigurationsSupportedObject {
+            proof_types_supported: HashMap::from_iter(vec![(
+                ProofType::Jwt,
+                KeyProofMetadata {
+                    proof_signing_alg_values_supported: algorithms
+                        .iter()
+                        .map(|algorithm| AlgIdentifier::String(algorithm.to_string()))
+                        .collect(),
+                },
+            )]),
+            ..Default::default()
+        };
+        let select = |wallet: &Wallet, listed: &[&str]| {
+            wallet
+                .select_signing_algorithm(&taking(listed), ProofKeyReference::Jwk)
+                .ok()
+        };
+
+        // Each parameter set, for a Wallet that has no other algorithm.
+        for (algorithm, name) in [
+            (JwsAlgorithm::MlDsa44, "ML-DSA-44"),
+            (JwsAlgorithm::MlDsa65, "ML-DSA-65"),
+            (JwsAlgorithm::MlDsa87, "ML-DSA-87"),
+        ] {
+            let wallet = wallet_preferring(vec![algorithm]);
+            assert_eq!(select(&wallet, &[name]), Some(algorithm));
+            assert_eq!(select(&wallet, &["EdDSA", name]), Some(algorithm));
+            // A Credential Issuer that names no algorithms gets the Wallet's first.
+            assert_eq!(
+                wallet
+                    .select_signing_algorithm(
+                        &CredentialConfigurationsSupportedObject::default(),
+                        ProofKeyReference::Jwk
+                    )
+                    .unwrap(),
+                algorithm
+            );
+            // Not listed by the Credential Issuer: no proof, and another parameter set is another algorithm.
+            assert_eq!(select(&wallet, &["EdDSA", "ES256"]), None);
+            let others: Vec<&str> = ["ML-DSA-44", "ML-DSA-65", "ML-DSA-87"]
+                .into_iter()
+                .filter(|other| *other != name)
+                .collect();
+            assert_eq!(select(&wallet, &others), None);
+        }
+
+        // The Wallet's order of preference decides, whatever the order of the Credential Issuer's list.
+        let post_quantum_first = wallet_preferring(vec![JwsAlgorithm::MlDsa65, JwsAlgorithm::EdDSA]);
+        assert_eq!(
+            select(&post_quantum_first, &["EdDSA", "ML-DSA-65"]),
+            Some(JwsAlgorithm::MlDsa65)
+        );
+        assert_eq!(
+            select(&post_quantum_first, &["ML-DSA-65", "EdDSA"]),
+            Some(JwsAlgorithm::MlDsa65)
+        );
+        // Not listed by the Credential Issuer: the next algorithm of the Wallet.
+        assert_eq!(
+            select(&post_quantum_first, &["EdDSA", "ML-DSA-87"]),
+            Some(JwsAlgorithm::EdDSA)
+        );
+        let classical_first = wallet_preferring(vec![JwsAlgorithm::ES256, JwsAlgorithm::MlDsa87]);
+        assert_eq!(
+            select(&classical_first, &["ML-DSA-87", "ES256"]),
+            Some(JwsAlgorithm::ES256)
+        );
+        assert_eq!(select(&classical_first, &["ML-DSA-87"]), Some(JwsAlgorithm::MlDsa87));
+
+        // An algorithm whose key has no `jwk` form here is still left out, and ML-DSA taken after it.
+        let rsa_first = wallet_preferring(vec![JwsAlgorithm::RS256, JwsAlgorithm::MlDsa44]);
+        assert_eq!(select(&rsa_first, &["RS256", "ML-DSA-44"]), Some(JwsAlgorithm::MlDsa44));
+        assert_eq!(select(&rsa_first, &["RS256"]), None);
+    }
+
+    /// The Wallet signs its key proof with ML-DSA-65 for a Credential Issuer that takes it, and the Credential Issuer
+    /// validates the proof with the key its `kid` names.
+    #[tokio::test]
+    async fn the_wallet_signs_its_key_proof_with_ml_dsa_and_the_issuer_validates_it() {
+        use crate::credential_issuer::{CredentialIssuer, ProofKey};
+        use oid4vc_core::{Validator, test_utils::KeyStoreSubject};
+
+        let subject = Arc::new(
+            KeyStoreSubject::new("did:test:123", "key-1", JwsAlgorithm::MlDsa65)
+                .await
+                .unwrap(),
+        );
+        let wallet: Wallet = Wallet::new(
+            subject.clone(),
+            vec!["did:test"],
+            vec![JwsAlgorithm::MlDsa65, JwsAlgorithm::EdDSA],
+        )
+        .unwrap()
+        .with_http_client(local_http_client());
+        let credential_configuration = CredentialConfigurationsSupportedObject {
+            cryptographic_binding_methods_supported: vec!["did:test".to_string()],
+            proof_types_supported: HashMap::from_iter(vec![(
+                ProofType::Jwt,
+                KeyProofMetadata {
+                    proof_signing_alg_values_supported: ["ES256", "ML-DSA-65"]
+                        .map(|algorithm| AlgIdentifier::String(algorithm.to_string()))
+                        .to_vec(),
+                },
+            )]),
+            ..Default::default()
+        };
+
+        let mock_server = MockServer::start().await;
+        Mock::given(method("POST"))
+            .and(path("/credential"))
+            .respond_with(ResponseTemplate::new(400))
+            .mount(&mock_server)
+            .await;
+        let metadata: CredentialIssuerMetadata = serde_json::from_value(serde_json::json!({
+            "credential_issuer": "https://credential-issuer.example.com",
+            "credential_endpoint": format!("{}/credential", mock_server.uri()),
+        }))
+        .unwrap();
+        let token_response = TokenResponse {
+            access_token: "access-token".to_string(),
+            token_type: "bearer".to_string(),
+            expires_in: None,
+            refresh_token: None,
+            scope: None,
+            authorization_details: None,
+        };
+
+        // The issuer's answer does not matter here, only what the wallet sent.
+        let _ = wallet
+            .get_credential(
+                metadata.clone(),
+                &token_response,
+                Some("LarRGSbmUPYtRYO6BQ4yn8".to_string()),
+                "configuration".to_string(),
+                &credential_configuration,
+                false,
+            )
+            .await;
+        let requests = mock_server.received_requests().await.unwrap();
+        let request: serde_json::Value = serde_json::from_slice(&requests[0].body).unwrap();
+        let proofs: crate::proofs::Proofs = serde_json::from_value(request["proofs"].clone()).unwrap();
+        let (kid, algorithm) = oid4vc_core::jwt::extract_header(&proofs.jwt[0]).unwrap();
+        assert_eq!((kid.as_str(), algorithm.as_str()), ("did:test:123#key-1", "ML-DSA-65"));
+
+        let credential_issuer = CredentialIssuer {
+            subject: Arc::new(TestSubject::default()),
+            metadata: CredentialIssuerMetadata {
+                credential_configurations_supported: HashMap::from_iter(vec![(
+                    "configuration".to_string(),
+                    credential_configuration,
+                )]),
+                ..metadata
+            },
+            authorization_server_metadata: Default::default(),
+        };
+        let validated = credential_issuer
+            .validate_proofs_for_configuration(
+                proofs,
+                Validator::Subject(subject),
+                "configuration",
+                &[JwsAlgorithm::MlDsa65],
+            )
+            .await
+            .unwrap();
+        assert_eq!(validated[0].key, ProofKey::Kid("did:test:123#key-1".to_string()));
+        assert_eq!(
+            validated[0].proof_of_possession.nonce.as_deref(),
+            Some("LarRGSbmUPYtRYO6BQ4yn8")
+        );
+    }
+
+    /// A Wallet whose only key is an ML-DSA key proves it by value to a Credential Issuer that binds to a JWK: the
+    /// proof carries the `AKP` key (RFC 9964), and the Credential Issuer validates the proof with it.
+    #[tokio::test]
+    async fn the_wallet_names_its_ml_dsa_key_by_jwk_and_the_issuer_validates_the_proof() {
+        use crate::credential_issuer::{CredentialIssuer, ProofKey};
+        use oid4vc_core::{Validator, test_utils::KeyStoreSubject};
+
+        // The length of the public key and of the signature (RFC 9964, Table 1).
+        for (algorithm, public_key_length, signature_length) in [
+            (JwsAlgorithm::MlDsa44, 1312, 2420),
+            (JwsAlgorithm::MlDsa65, 1952, 3309),
+            (JwsAlgorithm::MlDsa87, 2592, 4627),
+        ] {
+            let subject = Arc::new(KeyStoreSubject::new("did:test:123", "key-1", algorithm).await.unwrap());
+            let wallet: Wallet = Wallet::new(subject.clone(), vec!["did:test"], vec![algorithm])
+                .unwrap()
+                .with_http_client(local_http_client());
+            let credential_configuration = CredentialConfigurationsSupportedObject {
+                cryptographic_binding_methods_supported: vec!["jwk".to_string()],
+                proof_types_supported: HashMap::from_iter(vec![(
+                    ProofType::Jwt,
+                    KeyProofMetadata {
+                        proof_signing_alg_values_supported: ["ES256", algorithm.as_str()]
+                            .map(|algorithm| AlgIdentifier::String(algorithm.to_string()))
+                            .to_vec(),
+                    },
+                )]),
+                ..Default::default()
+            };
+
+            let mock_server = MockServer::start().await;
+            Mock::given(method("POST"))
+                .and(path("/credential"))
+                .respond_with(ResponseTemplate::new(400))
+                .mount(&mock_server)
+                .await;
+            let metadata: CredentialIssuerMetadata = serde_json::from_value(serde_json::json!({
+                "credential_issuer": "https://credential-issuer.example.com",
+                "credential_endpoint": format!("{}/credential", mock_server.uri()),
+            }))
+            .unwrap();
+            let token_response = TokenResponse {
+                access_token: "access-token".to_string(),
+                token_type: "bearer".to_string(),
+                expires_in: None,
+                refresh_token: None,
+                scope: None,
+                authorization_details: None,
+            };
+
+            // The issuer's answer does not matter here, only what the wallet sent.
+            let _ = wallet
+                .get_credential(
+                    metadata.clone(),
+                    &token_response,
+                    Some("LarRGSbmUPYtRYO6BQ4yn8".to_string()),
+                    "configuration".to_string(),
+                    &credential_configuration,
+                    false,
+                )
+                .await;
+            let requests = mock_server.received_requests().await.unwrap();
+            assert_eq!(requests.len(), 1, "{algorithm}");
+            let request: serde_json::Value = serde_json::from_slice(&requests[0].body).unwrap();
+            let proofs: crate::proofs::Proofs = serde_json::from_value(request["proofs"].clone()).unwrap();
+            assert_eq!(proofs.jwt.len(), 1);
+
+            let header = serde_json::to_value(oid4vc_core::jwt::decode_header(&proofs.jwt[0]).unwrap()).unwrap();
+            let public_key = subject.public_jwk().pub_key().unwrap();
+            assert_eq!(
+                header,
+                serde_json::json!({
+                    "alg": algorithm.as_str(),
+                    "typ": "openid4vci-proof+jwt",
+                    "jwk": { "kty": "AKP", "alg": algorithm.as_str(), "pub": public_key }
+                })
+            );
+            // The proof holds the key and the signature in base64url: four characters for three bytes.
+            let base64url_length = |bytes: usize| (bytes * 4).div_ceil(3);
+            assert_eq!(public_key.len(), base64url_length(public_key_length));
+            let signature = proofs.jwt[0].rsplit('.').next().unwrap();
+            assert_eq!(signature.len(), base64url_length(signature_length));
+            assert!(proofs.jwt[0].len() > public_key.len() + signature.len());
+
+            let credential_issuer = CredentialIssuer {
+                subject: Arc::new(TestSubject::default()),
+                metadata: CredentialIssuerMetadata {
+                    credential_configurations_supported: HashMap::from_iter(vec![(
+                        "configuration".to_string(),
+                        credential_configuration,
+                    )]),
+                    ..metadata
+                },
+                authorization_server_metadata: Default::default(),
+            };
+            // The Credential Issuer resolves no key of the Wallet.
+            let validated = credential_issuer
+                .validate_proofs_for_configuration(
+                    proofs,
+                    Validator::Subject(Arc::new(TestSubject::default())),
+                    "configuration",
+                    &[algorithm],
+                )
+                .await
+                .unwrap();
+            let ProofKey::Jwk(key) = &validated[0].key else {
+                panic!("{algorithm}: the proof names its key by `kid`");
+            };
+            assert_eq!(serde_json::to_value(key).unwrap(), header["jwk"]);
+            assert_eq!(
+                key.thumbprint_sha256().unwrap(),
+                subject.public_jwk().thumbprint_sha256().unwrap()
+            );
+            assert_eq!(
+                validated[0].proof_of_possession.nonce.as_deref(),
+                Some("LarRGSbmUPYtRYO6BQ4yn8")
+            );
+        }
+    }
+
+    /// A Wallet whose only key is an ML-DSA key sends no proof to a Credential Issuer that binds to a JWK and does
+    /// not list its algorithm.
+    #[tokio::test]
+    async fn the_wallet_sends_no_jwk_proof_to_an_issuer_that_does_not_list_its_ml_dsa_algorithm() {
+        use oid4vc_core::test_utils::KeyStoreSubject;
+
+        let subject = Arc::new(
+            KeyStoreSubject::new("did:test:123", "key-1", JwsAlgorithm::MlDsa65)
+                .await
+                .unwrap(),
+        );
+        let wallet: Wallet = Wallet::new(subject, vec!["did:test"], vec![JwsAlgorithm::MlDsa65])
+            .unwrap()
+            .with_http_client(local_http_client());
+        let credential_configuration = CredentialConfigurationsSupportedObject {
+            cryptographic_binding_methods_supported: vec!["jwk".to_string()],
+            proof_types_supported: HashMap::from_iter(vec![(
+                ProofType::Jwt,
+                KeyProofMetadata {
+                    proof_signing_alg_values_supported: ["EdDSA", "ES256", "ML-DSA-44", "ML-DSA-87"]
+                        .map(|algorithm| AlgIdentifier::String(algorithm.to_string()))
+                        .to_vec(),
+                },
+            )]),
+            ..Default::default()
+        };
+        let mock_server = MockServer::start().await;
+        Mock::given(method("POST"))
+            .and(path("/credential"))
+            .respond_with(ResponseTemplate::new(400))
+            .mount(&mock_server)
+            .await;
+        let metadata: CredentialIssuerMetadata = serde_json::from_value(serde_json::json!({
+            "credential_issuer": "https://credential-issuer.example.com",
+            "credential_endpoint": format!("{}/credential", mock_server.uri()),
+        }))
+        .unwrap();
+        let token_response = TokenResponse {
+            access_token: "access-token".to_string(),
+            token_type: "bearer".to_string(),
+            expires_in: None,
+            refresh_token: None,
+            scope: None,
+            authorization_details: None,
+        };
+
+        let error = wallet
+            .get_credential(
+                metadata,
+                &token_response,
+                None,
+                "configuration".to_string(),
+                &credential_configuration,
+                false,
+            )
+            .await
+            .unwrap_err();
+
+        assert_eq!(error.to_string(), "No matching supported signing algorithms found.");
+        assert!(mock_server.received_requests().await.unwrap().is_empty());
     }
 
     #[tokio::test]
@@ -1397,7 +1809,7 @@ pub mod tests {
         let wallet: Wallet = Wallet::new(
             Arc::new(TestSubject::default()),
             vec!["did:test"],
-            vec![Algorithm::EdDSA],
+            vec![JwsAlgorithm::EdDSA],
         )
         .unwrap()
         .with_http_client(local_http_client());
@@ -1434,7 +1846,7 @@ pub mod tests {
         let wallet: Wallet = Wallet::new(
             Arc::new(TestSubject::default()),
             vec!["did:test"],
-            vec![Algorithm::EdDSA],
+            vec![JwsAlgorithm::EdDSA],
         )
         .unwrap()
         .with_http_client(local_http_client());
@@ -1471,7 +1883,7 @@ pub mod tests {
         let wallet: Wallet = Wallet::new(
             Arc::new(TestSubject::default()),
             vec!["did:test"],
-            vec![Algorithm::EdDSA],
+            vec![JwsAlgorithm::EdDSA],
         )
         .unwrap()
         .with_http_client(local_http_client());

@@ -9,7 +9,8 @@ use base64::{
 use ed25519_dalek::Signer as _;
 use oid4vc_core::{
     authorization_request::{AuthorizationRequest, Object},
-    test_utils::{TEST_KEYPAIR, TestSubject},
+    jwt::{DefaultVerifier, JwsAlgorithm},
+    test_utils::{TEST_KEYPAIR, TestSubject, WithVerifier},
 };
 use p256::pkcs8::DecodePrivateKey as _;
 use serde_json::{Value, json};
@@ -21,6 +22,15 @@ use std::sync::Arc;
 
 /// 2027-01-01T00:00:00Z: the leaves are valid from 2025 to 2124.
 const NOW: i64 = 1_798_761_600;
+/// The algorithms a Request Object is taken under here: those of the test certificates and those refused for another
+/// reason than not being taken.
+const ACCEPTED: &[JwsAlgorithm] = &[
+    JwsAlgorithm::EdDSA,
+    JwsAlgorithm::ES256,
+    JwsAlgorithm::ES384,
+    JwsAlgorithm::RS256,
+    JwsAlgorithm::ES256K,
+];
 const CLIENT_ID: &str = "x509_san_dns:verifier.example";
 const RESPONSE_URI: &str = "https://verifier.example/post";
 
@@ -138,7 +148,7 @@ fn signed_by(client_id: &str, leaf: &str) -> String {
 }
 
 fn verify(client_id: &str, request_object: &str) -> anyhow::Result<(AuthorizationRequest<Object>, X509Client)> {
-    verify_request_object(client_id, request_object, &trust(), NOW)
+    verify_request_object(client_id, request_object, &trust(), NOW, ACCEPTED, &DefaultVerifier)
 }
 
 /// Asserts that the Request Object of `client_id` is refused, with an error that contains `expected`.
@@ -167,12 +177,10 @@ fn by_value(client_id: &str, request_object: &str) -> String {
 
 fn provider() -> Provider {
     let subject = TestSubject::new("did:test:123".to_string(), "did:test:123#key_id".to_string()).unwrap();
-    Provider::new(
-        Arc::new(subject),
-        vec!["did:test"],
-        vec![jsonwebtoken::Algorithm::EdDSA],
-    )
-    .unwrap()
+    // The provider signs with EdDSA and takes Request Objects under the algorithms of the test certificates.
+    Provider::new(Arc::new(subject), vec!["did:test"], vec![JwsAlgorithm::EdDSA])
+        .unwrap()
+        .with_request_object_algorithms(vec![JwsAlgorithm::ES256, JwsAlgorithm::EdDSA])
 }
 
 // Accepted.
@@ -379,7 +387,7 @@ fn a_trusted_client_identifier_may_choose_its_response_uri() {
     );
     let trusting = trust().with_any_redirect_uri_for([CLIENT_ID]);
 
-    assert!(verify_request_object(CLIENT_ID, &request_object, &trusting, NOW).is_ok());
+    assert!(verify_request_object(CLIENT_ID, &request_object, &trusting, NOW, ACCEPTED, &DefaultVerifier).is_ok());
 
     // Only the Client Identifiers listed, as written.
     for listed in [
@@ -389,7 +397,7 @@ fn a_trusted_client_identifier_may_choose_its_response_uri() {
     ] {
         let trusting = trust().with_any_redirect_uri_for([listed]);
         assert!(
-            verify_request_object(CLIENT_ID, &request_object, &trusting, NOW).is_err(),
+            verify_request_object(CLIENT_ID, &request_object, &trusting, NOW, ACCEPTED, &DefaultVerifier).is_err(),
             "{listed}"
         );
     }
@@ -403,13 +411,14 @@ fn a_trusted_client_identifier_chooses_the_host_of_its_response_uri_not_its_sche
         claims_with_both(CLIENT_ID, "https://elsewhere.example/a", "http://elsewhere.example/b"),
     ] {
         let request_object = jws(&header("ES256", &["leaf", "intermediate"]), &claims, &Key::of("leaf"));
-        let error = verify_request_object(CLIENT_ID, &request_object, &trusting, NOW).unwrap_err();
+        let error =
+            verify_request_object(CLIENT_ID, &request_object, &trusting, NOW, ACCEPTED, &DefaultVerifier).unwrap_err();
         assert!(
             format!("{error:#}").contains("is not an `https` URL"),
             "{claims}: {error:#}"
         );
         let plain = trusting.clone().allowing_plain_http();
-        verify_request_object(CLIENT_ID, &request_object, &plain, NOW).unwrap();
+        verify_request_object(CLIENT_ID, &request_object, &plain, NOW, ACCEPTED, &DefaultVerifier).unwrap();
     }
 }
 
@@ -471,6 +480,32 @@ async fn the_provider_verifies_a_request_object_by_value() {
         assert_eq!(request.body.client_id, client_id);
         assert_eq!(client.certificate, certificate("leaf"));
     }
+}
+
+/// The provider takes the Request Object of an X.509 client only under an algorithm it takes Request Objects under, as
+/// for any other client, and verifies its signature with the verifier of its subject.
+#[tokio::test]
+async fn the_provider_takes_a_request_object_under_its_algorithms_and_verifies_it_with_its_subject() {
+    let request = by_value(CLIENT_ID, &signed_by(CLIENT_ID, "leaf"));
+    let subject = || TestSubject::new("did:test:123".to_string(), "did:test:123#key_id".to_string()).unwrap();
+
+    // Signing with EdDSA, the provider takes Request Objects under EdDSA unless told otherwise.
+    let eddsa_only = Provider::new(Arc::new(subject()), vec!["did:test"], vec![JwsAlgorithm::EdDSA]).unwrap();
+    let error = eddsa_only
+        .validate_request_with_x509(request.clone(), &trust())
+        .await
+        .unwrap_err();
+    assert!(
+        format!("{error:#}").contains("signed with ES256 is not accepted here"),
+        "{error:#}"
+    );
+
+    let wallet = Arc::new(WithVerifier::new(subject()));
+    let provider = Provider::new(wallet.clone(), vec!["did:test"], vec![JwsAlgorithm::EdDSA])
+        .unwrap()
+        .with_request_object_algorithms(vec![JwsAlgorithm::ES256]);
+    provider.validate_request_with_x509(request, &trust()).await.unwrap();
+    assert_eq!(wallet.verifier.count(), 1);
 }
 
 #[tokio::test]
@@ -697,6 +732,24 @@ fn a_request_object_signed_with_another_key_than_the_leafs_is_refused() {
 }
 
 #[test]
+fn a_request_object_under_an_algorithm_not_accepted_is_refused() {
+    let request_object = signed_by(CLIENT_ID, "leaf");
+    let error = verify_request_object(
+        CLIENT_ID,
+        &request_object,
+        &trust(),
+        NOW,
+        &[JwsAlgorithm::EdDSA],
+        &DefaultVerifier,
+    )
+    .unwrap_err();
+    assert!(
+        format!("{error:#}").contains("signed with ES256 is not accepted here"),
+        "{error:#}"
+    );
+}
+
+#[test]
 fn an_algorithm_that_does_not_fit_the_leaf_key_is_refused() {
     let claims = claims(CLIENT_ID, RESPONSE_URI);
     // `none` and `HS256` (here with the leaf's key as if it were a secret) are no algorithm a certificate signs with;
@@ -833,7 +886,15 @@ fn a_huge_certificate_is_refused_before_it_is_parsed() {
 #[test]
 fn a_chain_to_another_root_is_refused() {
     let trust = X509Trust::new(X509Resolver::from_pem(&read("other-root.pem")).unwrap());
-    let error = verify_request_object(CLIENT_ID, &signed_by(CLIENT_ID, "leaf"), &trust, NOW).unwrap_err();
+    let error = verify_request_object(
+        CLIENT_ID,
+        &signed_by(CLIENT_ID, "leaf"),
+        &trust,
+        NOW,
+        ACCEPTED,
+        &DefaultVerifier,
+    )
+    .unwrap_err();
     assert!(format!("{error:#}").contains("UnknownIssuer"), "{error:#}");
 }
 
@@ -856,7 +917,7 @@ fn a_root_is_no_trust_anchor_because_the_chain_carries_it() {
         &claims(CLIENT_ID, RESPONSE_URI),
         &Key::of("leaf"),
     );
-    let error = verify_request_object(CLIENT_ID, &request_object, &trust, NOW).unwrap_err();
+    let error = verify_request_object(CLIENT_ID, &request_object, &trust, NOW, ACCEPTED, &DefaultVerifier).unwrap_err();
     assert!(format!("{error:#}").contains("UnknownIssuer"), "{error:#}");
 }
 
@@ -865,7 +926,15 @@ fn an_expired_leaf_is_refused() {
     assert_refused(CLIENT_ID, &signed_by(CLIENT_ID, "leaf-expired"), "CertExpired");
 
     // A valid leaf, at a time after its validity.
-    let error = verify_request_object(CLIENT_ID, &signed_by(CLIENT_ID, "leaf"), &trust(), 4_900_000_000).unwrap_err();
+    let error = verify_request_object(
+        CLIENT_ID,
+        &signed_by(CLIENT_ID, "leaf"),
+        &trust(),
+        4_900_000_000,
+        ACCEPTED,
+        &DefaultVerifier,
+    )
+    .unwrap_err();
     assert!(format!("{error:#}").contains("CertExpired"), "{error:#}");
 }
 
@@ -1154,7 +1223,7 @@ fn plain_http_is_accepted_only_when_allowed_and_no_other_scheme_is() {
     ] {
         let request_object = jws(&header("ES256", &["leaf", "intermediate"]), &claims, &Key::of("leaf"));
         assert!(verify(CLIENT_ID, &request_object).is_err(), "{claims}");
-        verify_request_object(CLIENT_ID, &request_object, &plain, NOW).unwrap();
+        verify_request_object(CLIENT_ID, &request_object, &plain, NOW, ACCEPTED, &DefaultVerifier).unwrap();
     }
     for uri in NOT_HTTPS
         .iter()
@@ -1165,7 +1234,8 @@ fn plain_http_is_accepted_only_when_allowed_and_no_other_scheme_is() {
             &claims(CLIENT_ID, uri),
             &Key::of("leaf"),
         );
-        let error = verify_request_object(CLIENT_ID, &request_object, &plain, NOW).unwrap_err();
+        let error =
+            verify_request_object(CLIENT_ID, &request_object, &plain, NOW, ACCEPTED, &DefaultVerifier).unwrap_err();
         assert!(
             format!("{error:#}").contains("is not an `https` URL"),
             "{uri}: {error:#}"
@@ -1177,7 +1247,7 @@ fn plain_http_is_accepted_only_when_allowed_and_no_other_scheme_is() {
         &claims(CLIENT_ID, "http://attacker.example/post"),
         &Key::of("leaf"),
     );
-    let error = verify_request_object(CLIENT_ID, &request_object, &plain, NOW).unwrap_err();
+    let error = verify_request_object(CLIENT_ID, &request_object, &plain, NOW, ACCEPTED, &DefaultVerifier).unwrap_err();
     assert!(
         format!("{error:#}").contains("is not the Client Identifier's DNS name"),
         "{error:#}"
@@ -1432,7 +1502,7 @@ fn both_uris_are_not_compared_for_a_trusted_client_or_a_hash() {
     let claims = claims_with_both(CLIENT_ID, "https://other.example/a", "https://another.example/b");
     let request_object = jws(&header("ES256", &["leaf", "intermediate"]), &claims, &Key::of("leaf"));
     let trusting = trust().with_any_redirect_uri_for([CLIENT_ID]);
-    assert!(verify_request_object(CLIENT_ID, &request_object, &trusting, NOW).is_ok());
+    assert!(verify_request_object(CLIENT_ID, &request_object, &trusting, NOW, ACCEPTED, &DefaultVerifier).is_ok());
 
     let client_id = hash_client_id("leaf");
     let claims = claims_with_both(&client_id, "https://other.example/a", "https://another.example/b");

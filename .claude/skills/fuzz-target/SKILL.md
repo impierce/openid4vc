@@ -20,6 +20,7 @@ input: nothing panics, and whatever parses survives a round trip through its ser
 | OID4VCI JSON messages (metadata, token, credential, nonce, notification) | `issuance_messages`     |
 | OID4VP and SIOPv2 JSON messages (request parameters, client metadata, VP token, claims) | `presentation_messages` |
 | Compact JWTs and SD-JWTs before signature check, Subject Syntax Types, DID methods | `jwt` |
+| JWK Sets, and compact JWTs verified with their keys (`decode_with_jwks`, `decode`) | `jwt_verification` |
 | `VpTokenValidator` (signature, holder binding, status, DCQL evaluation of the decoded credentials) | `vp_token_validation` |
 | Request Objects of `x509_san_dns` and `x509_hash` clients (`siopv2::x509::verify_request_object`) | `x509_request_object` |
 

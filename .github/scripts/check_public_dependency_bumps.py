@@ -29,7 +29,6 @@ PUBLIC_DEPENDENCIES = {
     "ed25519-dalek",
     "http",
     "identity-kit",
-    "jsonwebtoken",
     "monostate",
     "reqwest",
     "reqwest-middleware",

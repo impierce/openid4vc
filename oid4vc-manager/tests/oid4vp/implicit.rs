@@ -4,6 +4,7 @@
 use chrono::{Duration, Utc};
 use identity_kit::{
     did::Did,
+    jose::{JwsAlgorithm, JwsHeader},
     methods::DidKey,
     resolver::Resolver,
     vc::{
@@ -11,7 +12,6 @@ use identity_kit::{
         validation::{CredentialStatus, StatusCheck, StatusError, TimeOptions},
     },
 };
-use jsonwebtoken::{Algorithm, Header};
 use oid4vc_core::authentication::subject::Subject;
 use oid4vc_core::{
     authorization_request::{AuthorizationRequest, Object},
@@ -68,16 +68,16 @@ async fn test_implicit_flow() {
 
     // Create a new issuer.
     let issuer = Arc::new(KeySubject::new().await.unwrap());
-    let issuer_did = issuer.identifier(TEST_DID_METHOD, Algorithm::EdDSA).await.unwrap();
+    let issuer_did = issuer.identifier(TEST_DID_METHOD, JwsAlgorithm::EdDSA).await.unwrap();
 
     // Create a new subject.
     let subject = Arc::new(KeySubject::new().await.unwrap());
-    let subject_did = subject.identifier(TEST_DID_METHOD, Algorithm::EdDSA).await.unwrap();
+    let subject_did = subject.identifier(TEST_DID_METHOD, JwsAlgorithm::EdDSA).await.unwrap();
 
     // Create a new relying party.
     let relying_party = Arc::new(KeySubject::new().await.unwrap());
     let relying_party_did = relying_party
-        .identifier(TEST_DID_METHOD, Algorithm::EdDSA)
+        .identifier(TEST_DID_METHOD, JwsAlgorithm::EdDSA)
         .await
         .unwrap();
 
@@ -97,7 +97,7 @@ async fn test_implicit_flow() {
             extension: ClientMetadataParameters {
                 vp_formats_supported: VpFormatsSupported {
                     jwt_vc_json: Some(JwtVcJsonParameters {
-                        alg_values: Some(AlgValues::try_new(vec![Algorithm::EdDSA]).unwrap()),
+                        alg_values: Some(AlgValues::of([JwsAlgorithm::EdDSA]).unwrap()),
                     }),
                     ..Default::default()
                 },
@@ -115,7 +115,7 @@ async fn test_implicit_flow() {
 
     // Create a provider manager and validate the authorization request.
     let provider_manager =
-        ProviderManager::new(subject.clone(), vec![TEST_DID_METHOD], vec![Algorithm::EdDSA]).unwrap();
+        ProviderManager::new(subject.clone(), vec![TEST_DID_METHOD], vec![JwsAlgorithm::EdDSA]).unwrap();
 
     // Create a new verifiable credential.
     let verifiable_credential = VerifiableCredentialJwt::builder()
@@ -149,10 +149,7 @@ async fn test_implicit_flow() {
     // Encode the verifiable credential as a JWT.
     let jwt = jwt::encode(
         issuer.clone(),
-        Header {
-            alg: Algorithm::EdDSA,
-            ..Default::default()
-        },
+        JwsHeader::new(JwsAlgorithm::EdDSA).with_typ("JWT"),
         &verifiable_credential,
         TEST_DID_METHOD,
     )
@@ -178,10 +175,7 @@ async fn test_implicit_flow() {
 
     let verifiable_presentation_jwt = jwt::encode(
         subject.clone(),
-        Header {
-            alg: Algorithm::EdDSA,
-            ..Default::default()
-        },
+        JwsHeader::new(JwsAlgorithm::EdDSA).with_typ("JWT"),
         &verifiable_presentation_jwt,
         TEST_DID_METHOD,
     )

@@ -2,11 +2,11 @@ use crate::dcql::dcql_query::DcqlQuery;
 use crate::oid4vp::OID4VP;
 use anyhow::{Result, anyhow};
 use is_empty::IsEmpty;
-use jsonwebtoken::Algorithm;
 use monostate::MustBe;
 use nutype::nutype;
 use oid4vc_core::authorization_request::{Object, RedirectOrResponseUri};
 use oid4vc_core::builder_fn;
+use oid4vc_core::jwt::JwsAlgorithm;
 use oid4vc_core::utils::predicates::not_empty;
 use oid4vc_core::{
     RFC7519Claims, authorization_request::AuthorizationRequest, client_metadata::ClientMetadataResource, scope::Scope,
@@ -216,29 +216,35 @@ pub struct VpFormatsSupported {
 /// A non-empty list of the algorithms a Verifier supports for a format (`alg_values`, `sd-jwt_alg_values`,
 /// `kb-jwt_alg_values`; OpenID4VP 1.0, Appendix B.1.3.1.3 and B.3.4).
 ///
-/// Deserializing keeps the values this library knows and leaves out the others: the Verifier lists what it accepts
-/// (fully-specified identifiers such as `Ed25519` or `ES256K` among them), and the Wallet chooses one it supports.
-/// Only a list with no known value is an error, since the Wallet can satisfy none of it.
+/// The list is kept as the Verifier wrote it, and is written back unchanged: it may name algorithms this library does
+/// not know (`RS384`, `ES512`, fully-specified identifiers such as `Ed25519`) and hold values that are no name at all.
+/// [`Self::names`] are the entries that are a name, [`Self::algorithms`] those that name a [`JwsAlgorithm`]: what the
+/// Wallet chooses from.
 #[nutype(
     validate(predicate = not_empty),
-    derive(Debug, PartialEq, Clone, Serialize)
+    derive(Debug, PartialEq, Clone, Serialize, Deserialize, AsRef)
 )]
-pub struct AlgValues(Vec<Algorithm>);
+pub struct AlgValues(Vec<serde_json::Value>);
 
-impl<'de> Deserialize<'de> for AlgValues {
-    fn deserialize<D: serde::Deserializer<'de>>(deserializer: D) -> std::result::Result<Self, D::Error> {
-        let values = Vec::<serde_json::Value>::deserialize(deserializer)?;
-        let known: Vec<Algorithm> = values
-            .iter()
-            .filter_map(|value| serde_json::from_value(value.clone()).ok())
-            .collect();
-        AlgValues::try_new(known).map_err(|_| {
-            serde::de::Error::custom(if values.is_empty() {
-                "the list of algorithms is empty".to_string()
-            } else {
-                format!("none of the algorithms {values:?} is one this library supports")
-            })
-        })
+impl AlgValues {
+    /// The list of these algorithms, by their names. An empty list is an error.
+    pub fn of(algorithms: impl IntoIterator<Item = JwsAlgorithm>) -> Result<Self, AlgValuesError> {
+        Self::try_new(
+            algorithms
+                .into_iter()
+                .map(|algorithm| serde_json::Value::from(algorithm.as_str()))
+                .collect::<Vec<_>>(),
+        )
+    }
+
+    /// The entries that are a name, as they were written.
+    pub fn names(&self) -> Vec<&str> {
+        self.as_ref().iter().filter_map(serde_json::Value::as_str).collect()
+    }
+
+    /// The algorithms of the list this library knows, in the order of the list.
+    pub fn algorithms(&self) -> Vec<JwsAlgorithm> {
+        self.names().into_iter().filter_map(|name| name.parse().ok()).collect()
     }
 }
 
@@ -399,43 +405,91 @@ mod tests {
     use std::str::FromStr;
 
     #[test]
-    fn alg_values_leave_out_algorithms_the_library_does_not_know() {
-        // OpenID4VP 1.0, Appendix B.3.4: fully-specified identifiers such as `Ed25519`; `ES256K`, `ES512` and
-        // `Ed448` are not `jsonwebtoken` algorithms either.
-        let alg_values: AlgValues = from_str(r#"["Ed25519","ES256","ES256K","EdDSA","ES512","Ed448",-7]"#).unwrap();
-        assert_eq!(alg_values.into_inner(), vec![Algorithm::ES256, Algorithm::EdDSA]);
+    fn alg_values_keep_every_entry_and_give_the_algorithms_the_library_knows() {
+        // OpenID4VP 1.0, Appendix B.3.4: fully-specified identifiers such as `Ed25519`; `ES512` and `Ed448` are not
+        // algorithms of `JwsAlgorithm` either.
+        let json = r#"["Ed25519","ES256","ES256K","EdDSA","ES512","Ed448",-7]"#;
+        let alg_values: AlgValues = from_str(json).unwrap();
+        assert_eq!(
+            alg_values.names(),
+            ["Ed25519", "ES256", "ES256K", "EdDSA", "ES512", "Ed448"]
+        );
+        assert_eq!(
+            alg_values.algorithms(),
+            [JwsAlgorithm::ES256, JwsAlgorithm::ES256K, JwsAlgorithm::EdDSA]
+        );
+        assert_eq!(serde_json::to_string(&alg_values).unwrap(), json);
     }
 
     #[test]
-    fn alg_values_with_no_known_algorithm_or_none_at_all_are_an_error() {
-        let error = from_str::<AlgValues>(r#"["Ed25519","Ed448"]"#).unwrap_err().to_string();
-        assert!(error.contains("none of the algorithms"), "{error}");
+    fn alg_values_read_and_write_ml_dsa() {
+        // The `alg` values of RFC 9964, Section 3.
+        let json = r#"["ML-DSA-44","ML-DSA-65","ML-DSA-87","ES256"]"#;
+        let alg_values: AlgValues = from_str(json).unwrap();
+        let algorithms = [
+            JwsAlgorithm::MlDsa44,
+            JwsAlgorithm::MlDsa65,
+            JwsAlgorithm::MlDsa87,
+            JwsAlgorithm::ES256,
+        ];
+        assert_eq!(alg_values.algorithms(), algorithms);
+        assert_eq!(serde_json::to_string(&alg_values).unwrap(), json);
+        assert_eq!(AlgValues::of(algorithms).unwrap(), alg_values);
+    }
+
+    #[test]
+    fn alg_values_with_no_known_algorithm_read_and_write_back_and_name_no_algorithm() {
+        for json in [
+            r#"["Ed25519","Ed448"]"#,
+            r#"["RS384"]"#,
+            r#"["HS256","none"]"#,
+            r#"[-7,-9]"#,
+        ] {
+            let alg_values: AlgValues = from_str(json).unwrap();
+            assert!(alg_values.algorithms().is_empty(), "{json}");
+            assert_eq!(serde_json::to_string(&alg_values).unwrap(), json);
+        }
+    }
+
+    #[test]
+    fn alg_values_name_an_algorithm_by_its_exact_name() {
+        // RFC 7515, Section 4.1.1: an `alg` value is "a case-sensitive ASCII string".
+        let json = r#"[" ES256","ES256 ","es256","EDDSA","ES256\u0000","ML-DSA-65\n"]"#;
+        let alg_values: AlgValues = from_str(json).unwrap();
+
+        assert_eq!(alg_values.names().len(), 6);
+        assert!(alg_values.algorithms().is_empty(), "{:?}", alg_values.algorithms());
+        assert_eq!(serde_json::to_string(&alg_values).unwrap(), json);
+    }
+
+    #[test]
+    fn alg_values_that_are_empty_or_no_list_are_an_error() {
         assert!(from_str::<AlgValues>("[]").is_err());
         assert!(from_str::<AlgValues>(r#""ES256""#).is_err());
+        assert!(AlgValues::of([]).is_err());
     }
 
     #[test]
-    fn client_metadata_parses_with_a_verifier_listing_more_algorithms_than_the_library_knows() {
+    fn client_metadata_with_a_verifier_listing_more_algorithms_than_the_library_knows_reads_and_writes_back() {
         // The algorithms the OpenID Foundation conformance suite's verifier (release v5.3.4) lists.
         let listed = r#"["RS256","RS384","RS512","PS256","PS384","PS512","ES256","ES256K","ES384","ES512","EdDSA","Ed25519","Ed448"]"#;
         let json = format!(
             r#"{{"vp_formats_supported":{{"dc+sd-jwt":{{"sd-jwt_alg_values":{listed},"kb-jwt_alg_values":{listed}}}}}}}"#
         );
         let client_metadata: ClientMetadataParameters = from_str(&json).unwrap();
+        assert_eq!(serde_json::to_string(&client_metadata).unwrap(), json);
+
         let dc_sd_jwt = client_metadata.vp_formats_supported.dc_sd_jwt.unwrap();
         let known = vec![
-            Algorithm::RS256,
-            Algorithm::RS384,
-            Algorithm::RS512,
-            Algorithm::PS256,
-            Algorithm::PS384,
-            Algorithm::PS512,
-            Algorithm::ES256,
-            Algorithm::ES384,
-            Algorithm::EdDSA,
+            JwsAlgorithm::RS256,
+            JwsAlgorithm::PS256,
+            JwsAlgorithm::ES256,
+            JwsAlgorithm::ES256K,
+            JwsAlgorithm::ES384,
+            JwsAlgorithm::EdDSA,
         ];
-        assert_eq!(dc_sd_jwt.sd_jwt_alg_values.unwrap().into_inner(), known);
-        assert_eq!(dc_sd_jwt.kb_jwt_alg_values.unwrap().into_inner(), known);
+        assert_eq!(dc_sd_jwt.sd_jwt_alg_values.unwrap().algorithms(), known);
+        assert_eq!(dc_sd_jwt.kb_jwt_alg_values.unwrap().algorithms(), known);
     }
 
     #[test]
@@ -487,7 +541,7 @@ mod tests {
                 extension: ClientMetadataParameters {
                     vp_formats_supported: VpFormatsSupported {
                         jwt_vc_json: Some(JwtVcJsonParameters {
-                            alg_values: Some(AlgValues::try_new(vec![Algorithm::ES256, Algorithm::ES384]).unwrap()),
+                            alg_values: Some(AlgValues::of([JwsAlgorithm::ES256, JwsAlgorithm::ES384]).unwrap()),
                         }),
                         ..Default::default()
                     },
@@ -520,12 +574,8 @@ mod tests {
                 extension: ClientMetadataParameters {
                     vp_formats_supported: VpFormatsSupported {
                         dc_sd_jwt: Some(DcSdJwtParameters {
-                            sd_jwt_alg_values: Some(
-                                AlgValues::try_new(vec![Algorithm::ES256, Algorithm::ES384]).unwrap(),
-                            ),
-                            kb_jwt_alg_values: Some(
-                                AlgValues::try_new(vec![Algorithm::ES256, Algorithm::ES384]).unwrap(),
-                            ),
+                            sd_jwt_alg_values: Some(AlgValues::of([JwsAlgorithm::ES256, JwsAlgorithm::ES384]).unwrap()),
+                            kb_jwt_alg_values: Some(AlgValues::of([JwsAlgorithm::ES256, JwsAlgorithm::ES384]).unwrap()),
                         }),
                         ..Default::default()
                     },

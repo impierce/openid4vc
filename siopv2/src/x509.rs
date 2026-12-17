@@ -14,8 +14,11 @@
 use crate::provider::{ensure_typ, ensure_valid_at};
 use anyhow::{Context as _, Result, anyhow, bail, ensure};
 use base64::{Engine as _, engine::general_purpose::STANDARD};
-use identity_kit::jose::{CompactJws, DefaultVerifier};
-use oid4vc_core::authorization_request::{AuthorizationRequest, Object};
+use identity_kit::jose::CompactJws;
+use oid4vc_core::{
+    authorization_request::{AuthorizationRequest, Object},
+    jwt::{JwsAlgorithm, JwsVerifier},
+};
 
 pub use identity_kit::resolver::{X509Certificate, X509Error, X509Resolver};
 
@@ -118,8 +121,8 @@ pub fn has_x509_prefix(client_id: &str) -> bool {
 ///
 /// 1. `client_id` has the `x509_san_dns` prefix followed by a DNS name, or the `x509_hash` prefix followed by a
 ///    base64url-encoded SHA-256 hash.
-/// 2. Its `typ` is `oauth-authz-req+jwt` (OpenID4VP 1.0, Section 5), it has no `crit` header and it is signed with an
-///    asymmetric algorithm (no `none`, no `HS256`).
+/// 2. Its `typ` is `oauth-authz-req+jwt` (OpenID4VP 1.0, Section 5), it has no `crit` header and it is signed with
+///    one of `accepted_algorithms`, an asymmetric algorithm (no `none`, no `HS256`).
 /// 3. Its `x5c` header is an array of one to [`X509Resolver::MAX_CHAIN_LENGTH`] base64-encoded (not base64url)
 ///    certificates (RFC 7515, Section 4.1.6), each at most [`MAX_CERTIFICATE_LENGTH`] bytes. A `kid`, `jwk`, `jku` or
 ///    `x5u` header is not looked at: the key is the leaf's, never one a `kid` names.
@@ -128,7 +131,8 @@ pub fn has_x509_prefix(client_id: &str) -> bool {
 ///    that of the leaf, written exactly as base64url without padding writes it.
 /// 5. The chain validates against the trust anchors of `trust` at `now` ([`X509Resolver::validate`]: signatures,
 ///    validity periods, CA constraints, name constraints, key usage, a leaf that is neither a CA nor self-signed).
-/// 6. The signature verifies with the key of the leaf, under the header's algorithm.
+/// 6. The signature verifies with the key of the leaf, under the header's algorithm, by `verifier`. RS256 and PS256
+///    need the `rsa` feature when `verifier` is identity-kit's `DefaultVerifier`.
 /// 7. The Request Object is an authorization request whose `client_id` is `client_id`, prefix included (OpenID4VP 1.0,
 ///    Section 5.10.1), its `exp` is not past and its `nbf` not to come, as [`crate::Provider::validate_request`]
 ///    checks them. Both are optional: without `exp`, the Request Object never expires. Its `iss` is ignored
@@ -148,10 +152,17 @@ pub fn verify_request_object(
     request_object: &str,
     trust: &X509Trust,
     now: i64,
+    accepted_algorithms: &[JwsAlgorithm],
+    verifier: &dyn JwsVerifier,
 ) -> Result<(AuthorizationRequest<Object>, X509Client)> {
     let expected = ExpectedIdentifier::of(client_id)?;
     let jws = CompactJws::decode(request_object).context("The Request Object is not a JWS this Wallet verifies")?;
     ensure_typ(jws.header().typ.as_deref())?;
+    let algorithm = jws.header().alg;
+    ensure!(
+        accepted_algorithms.contains(&algorithm),
+        "A Request Object signed with {algorithm} is not accepted here."
+    );
     let chain = x5c_chain(jws.header())?;
     let certificate =
         X509Certificate::from_der(&chain[0]).context("The leaf certificate of the Request Object is invalid")?;
@@ -160,7 +171,7 @@ pub fn verify_request_object(
         .resolver
         .validate(&chain, now)
         .context("The certificate chain of the Request Object is not trusted")?;
-    jws.verify(&DefaultVerifier, &key)
+    jws.verify(verifier, &key)
         .context("The Request Object is not signed with the key of its leaf certificate")?;
 
     // The claims are left out of the error: they are the verifier's request.

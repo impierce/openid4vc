@@ -1,12 +1,12 @@
 use crate::x509::{X509Client, X509Trust};
 use anyhow::{Context as _, Result};
-use jsonwebtoken::{Algorithm, jwk::JwkSet};
 use oid4vc_core::utils::form_urlencoded::to_form_urlencoded_string;
 use oid4vc_core::{
     SubjectSyntaxType, Validator,
     authentication::subject::SigningSubject,
     authorization_request::{AuthorizationRequest, Body, ByReference, ByValue, Object},
     authorization_response::AuthorizationResponse,
+    jwt::{JwkSet, JwsAlgorithm},
     openid4vc_extension::{Extension, ResponseHandle},
 };
 use reqwest::StatusCode;
@@ -21,7 +21,10 @@ use std::str::FromStr;
 pub struct Provider {
     pub subject: SigningSubject,
     pub supported_subject_syntax_types: Vec<SubjectSyntaxType>,
-    pub supported_signing_algorithms: Vec<Algorithm>,
+    /// The algorithms the provider signs its tokens with. Also the algorithms it takes a Request Object under, unless
+    /// [`Self::with_request_object_algorithms`] gives others.
+    pub supported_signing_algorithms: Vec<JwsAlgorithm>,
+    request_object_algorithms: Option<Vec<JwsAlgorithm>>,
     /// The client requests are sent with, with retries; also handed to the [`Extension`] to fetch
     /// `client_metadata_uri`.
     client: ClientWithMiddleware,
@@ -32,7 +35,7 @@ impl Provider {
     pub fn new(
         subject: SigningSubject,
         supported_subject_syntax_types: Vec<impl TryInto<SubjectSyntaxType>>,
-        supported_signing_algorithms: Vec<Algorithm>,
+        supported_signing_algorithms: Vec<JwsAlgorithm>,
     ) -> Result<Self> {
         Ok(Provider {
             subject,
@@ -46,7 +49,23 @@ impl Provider {
                 })
                 .collect::<Result<_>>()?,
             supported_signing_algorithms,
+            request_object_algorithms: None,
         })
+    }
+
+    /// Takes a Request Object signed with one of `algorithms`, instead of with one of
+    /// [`Self::supported_signing_algorithms`]: for a provider that verifies with algorithms it does not sign with,
+    /// such as the `RS256` of a verifier with an RSA key.
+    pub fn with_request_object_algorithms(mut self, algorithms: Vec<JwsAlgorithm>) -> Self {
+        self.request_object_algorithms = Some(algorithms);
+        self
+    }
+
+    /// The algorithms a Request Object has to be signed with one of.
+    pub fn request_object_algorithms(&self) -> &[JwsAlgorithm] {
+        self.request_object_algorithms
+            .as_deref()
+            .unwrap_or(&self.supported_signing_algorithms)
     }
 
     /// Sends this provider's requests with `client` instead of [`oid4vc_core::http_client`], wrapped in the same retry
@@ -66,7 +85,8 @@ impl Provider {
     /// use the parameters in the Request Object, even if the same parameter is provided in the query parameter"
     /// ([RFC 9101, Section 6.3](https://www.rfc-editor.org/rfc/rfc9101.html#section-6.3)).
     ///
-    /// A Request Object is verified with the key its `kid` names. When the Client Identifier is a DID, that key has to
+    /// A Request Object is verified with the key its `kid` names, and has to be signed with one of
+    /// [`Self::request_object_algorithms`]. When the Client Identifier is a DID, that key has to
     /// be one of that DID. A request with its parameters in the open is not signed at all, and a Client Identifier
     /// that is not a DID is not authenticated here: whether to accept either is the caller's decision.
     ///
@@ -99,7 +119,9 @@ impl Provider {
             check_client_id,
             async |client_id, request_object| {
                 ensure_signed_by_client(&request_object, &client_id)?;
-                let authorization_request: AuthorizationRequest<Object> = validator.decode(request_object).await?;
+                let authorization_request: AuthorizationRequest<Object> = validator
+                    .decode(request_object, self.request_object_algorithms())
+                    .await?;
                 ensure_valid_at(
                     &authorization_request.body.rfc7519_claims,
                     chrono::Utc::now().timestamp(),
@@ -118,7 +140,8 @@ impl Provider {
     /// has to be signed with. The Client Identifier is not authenticated yet, and anyone can put any in a request:
     /// `keys_of` must take the keys from where the client published them for that identifier, such as the metadata of
     /// a Trust Chain to a Trust Anchor the caller trusts. The key is chosen as [`oid4vc_core::jwt::decode_with_jwks`]
-    /// does; a `kid` is not resolved as a DID URL.
+    /// does; a `kid` is not resolved as a DID URL. The Request Object has to be signed with one of
+    /// [`Self::request_object_algorithms`].
     ///
     /// A Client Identifier that such keys cannot authenticate is refused before `keys_of` is called: one with the
     /// `x509_san_dns:` or `x509_hash:` prefix (see [`Self::validate_request_with_x509`]), with the
@@ -154,8 +177,17 @@ impl Provider {
                 authorization_request,
                 ensure_authenticated_by_keys,
                 async |client_id, request_object| {
+                    // Refused before the keys of the client are asked for: the lookup is the caller's, and may be
+                    // remote.
+                    oid4vc_core::jwt::decode_header(&request_object)?
+                        .algorithm_among(self.request_object_algorithms())?;
                     let jwks = keys_of(client_id.clone()).await?;
-                    let claims: serde_json::Value = oid4vc_core::jwt::decode_with_jwks(&request_object, &jwks)?;
+                    let claims: serde_json::Value = oid4vc_core::jwt::decode_with_jwks(
+                        &request_object,
+                        &jwks,
+                        self.request_object_algorithms(),
+                        self.subject.jws_verifier(),
+                    )?;
                     // The claims are left out of the error: they are the verifier's request.
                     let authorization_request: AuthorizationRequest<Object> = serde_json::from_value(claims)
                         .map_err(|_| anyhow::anyhow!("The Request Object is not an authorization request."))?;
@@ -185,6 +217,11 @@ impl Provider {
     /// MUST be signed with the private key corresponding to the public key in the leaf X.509 certificate". A `kid` in
     /// the Request Object is never resolved. Parameters repeated outside the Request Object are ignored, as in
     /// [`Self::validate_request`].
+    ///
+    /// As on the other paths, the Request Object has to be signed with one of [`Self::request_object_algorithms`],
+    /// and its signature is checked by the `JwsVerifier` of this provider's subject. A Verifier's certificate is
+    /// typically an ES256 key, which a provider signing with EdDSA lists with
+    /// [`Self::with_request_object_algorithms`]; RS256 and PS256 need the `rsa` feature with the default verifier.
     #[tracing::instrument(level = "debug", err, skip(self, authorization_request, trust))]
     pub async fn validate_request_with_x509(
         &self,
@@ -208,6 +245,8 @@ impl Provider {
                         &request_object,
                         trust,
                         chrono::Utc::now().timestamp(),
+                        self.request_object_algorithms(),
+                        self.subject.jws_verifier(),
                     )?;
                     client = Some(verified);
                     Ok(authorization_request)
@@ -259,7 +298,7 @@ impl Provider {
     pub async fn get_matching_signing_algorithm<E: Extension>(
         &self,
         authorization_request: &AuthorizationRequest<Object<E>>,
-    ) -> Result<Algorithm> {
+    ) -> Result<JwsAlgorithm> {
         let relying_party_supported_algorithms =
             E::get_relying_party_supported_algorithms(&self.client, &authorization_request.body.extension).await?;
 
@@ -304,7 +343,7 @@ impl Provider {
 
         let signing_algorithm = self.get_matching_signing_algorithm(authorization_request).await?;
         let subject_syntax_type = self.get_matching_subject_syntax_type(authorization_request).await?;
-        tracing::debug!(?signing_algorithm, %subject_syntax_type, "Selected algorithm and subject syntax type for SIOPv2 response");
+        tracing::debug!(%signing_algorithm, %subject_syntax_type, "Selected algorithm and subject syntax type for SIOPv2 response");
 
         let jwts = E::generate_token(
             self.subject.clone(),
@@ -354,7 +393,7 @@ impl Provider {
 /// Parameter is not present or does not have the value oauth-authz-req+jwt" (OpenID4VP 1.0, Section 5; RFC 9101,
 /// Section 10.8). Compared as a media type (RFC 7515, Section 4.1.9): case-insensitively, `application/` optional.
 fn ensure_request_object_typ(request_object: &str) -> Result<()> {
-    ensure_typ(jsonwebtoken::decode_header(request_object)?.typ.as_deref())
+    ensure_typ(oid4vc_core::jwt::decode_header(request_object)?.typ())
 }
 
 /// Refuses a Request Object whose `typ` is `typ`, unless it is `oauth-authz-req+jwt`, as [`ensure_request_object_typ`].
@@ -406,9 +445,12 @@ fn ensure_signed_by_client(request_object: &str, client_id: &str) -> Result<()> 
     if !client_did.starts_with("did:") {
         return Ok(());
     }
-    let kid = jsonwebtoken::decode_header(request_object)?.kid.unwrap_or_default();
+    let header = oid4vc_core::jwt::decode_header(request_object)?;
     // The DID of a DID URL ends where its path, query or fragment starts.
-    let signer = kid.split(['/', '?', '#']).next().unwrap_or_default();
+    let signer = header
+        .kid()
+        .and_then(|kid| kid.split(['/', '?', '#']).next())
+        .unwrap_or_default();
     anyhow::ensure!(
         signer == client_did,
         "The Request Object is not signed with a key of its Client Identifier; it is not processed."
@@ -497,6 +539,7 @@ fn with_retries(client: ClientBuilder) -> ClientWithMiddleware {
 mod tests {
     use super::*;
     use crate::{siopv2::SIOPv2, test_utils::TestSubject};
+    use oid4vc_core::jwt::JwsHeader;
     use std::sync::Arc;
 
     /// A compact JWS whose JOSE header has this `typ` (the `typ` check reads only the header).
@@ -506,15 +549,16 @@ mod tests {
 
     /// A compact JWS whose JOSE header has this `typ` and `kid`.
     fn jws_with_header(typ: Option<&str>, kid: Option<&str>) -> String {
-        let mut header = jsonwebtoken::Header::new(Algorithm::HS256);
+        let mut header = JwsHeader::new(JwsAlgorithm::EdDSA);
         header.typ = typ.map(str::to_string);
         header.kid = kid.map(str::to_string);
-        jsonwebtoken::encode(
-            &header,
-            &serde_json::json!({}),
-            &jsonwebtoken::EncodingKey::from_secret(b"test").unwrap(),
-        )
-        .unwrap()
+        // Not signed: the checks under test read only the header.
+        [
+            oid4vc_core::jwt::base64_url_encode(&header).unwrap(),
+            oid4vc_core::jwt::base64_url_encode(&serde_json::json!({})).unwrap(),
+            oid4vc_core::jwt::base64_url_encode("signature").unwrap(),
+        ]
+        .join(".")
     }
 
     #[test]
@@ -605,7 +649,7 @@ mod tests {
         let subject = TestSubject::new("did:test:123".to_string(), "key_id".to_string()).unwrap();
 
         // Create a new provider.
-        let provider = Provider::new(Arc::new(subject), vec!["did:test"], vec![Algorithm::EdDSA]).unwrap();
+        let provider = Provider::new(Arc::new(subject), vec!["did:test"], vec![JwsAlgorithm::EdDSA]).unwrap();
 
         // Get a new SIOP authorization_request with response mode `direct_post` for cross-device communication.
         let request_url = "\
@@ -659,7 +703,7 @@ mod tests {
         let mut headers = reqwest::header::HeaderMap::new();
         headers.insert("x-provider-client", reqwest::header::HeaderValue::from_static("yes"));
         let subject = TestSubject::new("did:test:123".to_string(), "key_id".to_string()).unwrap();
-        let provider = Provider::new(Arc::new(subject), vec!["did:test"], vec![Algorithm::EdDSA])
+        let provider = Provider::new(Arc::new(subject), vec!["did:test"], vec![JwsAlgorithm::EdDSA])
             .unwrap()
             .with_http_client(reqwest::Client::builder().default_headers(headers).build().unwrap());
 
@@ -680,7 +724,7 @@ mod tests {
                 .get_matching_signing_algorithm(&authorization_request)
                 .await
                 .unwrap(),
-            Algorithm::EdDSA
+            JwsAlgorithm::EdDSA
         );
         assert_eq!(
             provider
@@ -694,7 +738,7 @@ mod tests {
     #[tokio::test]
     async fn the_default_client_refuses_a_request_uri_on_a_non_public_address() {
         let subject = TestSubject::new("did:test:123".to_string(), "key_id".to_string()).unwrap();
-        let provider = Provider::new(Arc::new(subject), vec!["did:test"], vec![Algorithm::EdDSA]).unwrap();
+        let provider = Provider::new(Arc::new(subject), vec!["did:test"], vec![JwsAlgorithm::EdDSA]).unwrap();
 
         let error = provider
             .validate_request(
@@ -708,7 +752,7 @@ mod tests {
     #[tokio::test]
     async fn test_validate_request_rejects_invalid_request_object() {
         let subject = TestSubject::new("did:test:123".to_string(), "key_id".to_string()).unwrap();
-        let provider = Provider::new(Arc::new(subject), vec!["did:test"], vec![Algorithm::EdDSA]).unwrap();
+        let provider = Provider::new(Arc::new(subject), vec!["did:test"], vec![JwsAlgorithm::EdDSA]).unwrap();
 
         assert!(
             provider
@@ -727,10 +771,7 @@ mod tests {
     /// `client_id`, and the JWK Set with the subject's key under its `kid`.
     async fn signed_request_object(client_id: &str, typ: &str, claims: serde_json::Value) -> (String, JwkSet) {
         let subject = Arc::new(TestSubject::new(DID_CLIENT_ID.to_string(), format!("{DID_CLIENT_ID}#key_id")).unwrap());
-        let header = jsonwebtoken::Header {
-            typ: Some(typ.to_string()),
-            ..jsonwebtoken::Header::new(Algorithm::EdDSA)
-        };
+        let header = JwsHeader::new(JwsAlgorithm::EdDSA).with_typ(typ);
         let mut request = serde_json::json!({
             "scope": "openid",
             "response_type": "id_token",
@@ -750,13 +791,15 @@ mod tests {
         let request_object = oid4vc_core::jwt::encode(subject.clone(), header, request, "did:test")
             .await
             .unwrap();
-        let kid = jsonwebtoken::decode_header(&request_object).unwrap().kid.unwrap();
-        let mut jwk = oid4vc_core::jwt::public_jwk(
-            &oid4vc_core::Verify::public_key(subject.as_ref(), &kid).await.unwrap(),
-            Algorithm::EdDSA,
-        )
-        .unwrap();
-        jwk.common.key_id = Some(kid);
+        let kid = oid4vc_core::jwt::decode_header(&request_object)
+            .unwrap()
+            .kid()
+            .unwrap()
+            .to_string();
+        let jwk = oid4vc_core::Verify::public_key(subject.as_ref(), &kid)
+            .await
+            .unwrap()
+            .with_kid(kid);
         (request_object, JwkSet { keys: vec![jwk] })
     }
 
@@ -835,7 +878,7 @@ mod tests {
 
     fn provider() -> Provider {
         let subject = TestSubject::new("did:test:123".to_string(), "key_id".to_string()).unwrap();
-        Provider::new(Arc::new(subject), vec!["did:test"], vec![Algorithm::EdDSA]).unwrap()
+        Provider::new(Arc::new(subject), vec!["did:test"], vec![JwsAlgorithm::EdDSA]).unwrap()
     }
 
     async fn with_keys(request: String, jwks: JwkSet) -> Result<AuthorizationRequest<Object>> {
@@ -980,14 +1023,19 @@ mod tests {
     #[tokio::test]
     async fn a_request_object_signed_with_another_key_than_its_client_published_is_refused() {
         let (request_object, mut jwks) = federation_request_object(FEDERATION_CLIENT_ID).await;
-        let kid = jwks.keys[0].common.key_id.clone();
-        jwks.keys[0] = oid4vc_core::jwt::public_jwk(&[7u8; 32], Algorithm::EdDSA).unwrap();
-        jwks.keys[0].common.key_id = kid;
+        let kid = jwks.keys[0].kid().unwrap().to_string();
+        let another_key = ed25519_dalek::SigningKey::from_bytes(&[7u8; 32]).verifying_key();
+        jwks.keys[0] = oid4vc_core::jwt::public_jwk(another_key.as_bytes(), JwsAlgorithm::EdDSA)
+            .unwrap()
+            .with_kid(kid);
 
         let error = with_keys(by_value(FEDERATION_CLIENT_ID, &request_object), jwks)
             .await
             .unwrap_err();
-        assert!(format!("{error:#}").contains("InvalidSignature"), "{error:#}");
+        assert!(
+            format!("{error:#}").contains("signature verification failed"),
+            "{error:#}"
+        );
 
         // Nor is the `kid` resolved by the subject when the keys are the caller's.
         let error = with_keys(by_value(FEDERATION_CLIENT_ID, &request_object), JwkSet { keys: vec![] })
@@ -1021,6 +1069,26 @@ mod tests {
             .unwrap_err()
             .to_string();
         assert!(error.contains("typ"), "{error}");
+    }
+
+    #[tokio::test]
+    async fn a_request_object_is_refused_before_its_keys_are_looked_up_when_its_algorithm_is_not_taken() {
+        let (_, request_object) = request_object_signed_with(JwsAlgorithm::ES256, FEDERATION_CLIENT_ID).await;
+        let wallet: SigningSubject = Arc::new(
+            KeyStoreSubject::new("did:test:wallet", "key-1", JwsAlgorithm::EdDSA)
+                .await
+                .unwrap(),
+        );
+
+        let error = Provider::new(wallet, vec!["did:test"], vec![JwsAlgorithm::EdDSA])
+            .unwrap()
+            .validate_request_with_keys(
+                by_value(FEDERATION_CLIENT_ID, &request_object),
+                async |_| -> Result<JwkSet> { panic!("no keys are looked up for an algorithm that is not taken") },
+            )
+            .await
+            .unwrap_err();
+        assert_eq!(format!("{error:#}"), "A JWT signed with ES256 is not accepted here.");
     }
 
     #[tokio::test]
@@ -1247,7 +1315,10 @@ mod tests {
             .validate_request(with_parameters_repeated_outside(&by_value(OPEN_CLIENT_ID, &forged)))
             .await
             .unwrap_err();
-        assert!(format!("{error:#}").contains("InvalidSignature"), "{error:#}");
+        assert!(
+            format!("{error:#}").contains("signature verification failed"),
+            "{error:#}"
+        );
     }
 
     #[tokio::test]
@@ -1274,5 +1345,225 @@ mod tests {
         send(provider.validate_request(String::new()));
         send(provider.validate_request_with_keys(String::new(), async move |_| Ok(jwks)));
         send(provider.validate_request_with_x509(String::new(), trust));
+    }
+
+    use oid4vc_core::test_utils::{KeyStoreSubject, WithVerifier};
+
+    const VERIFIER: &str = "did:test:verifier";
+
+    /// A verifier with a new key for `algorithm`, and the Request Object of `client_id` it signs with the header of
+    /// a Request Object.
+    async fn request_object_signed_with(algorithm: JwsAlgorithm, client_id: &str) -> (Arc<KeyStoreSubject>, String) {
+        let verifier = Arc::new(KeyStoreSubject::new(VERIFIER, "key-1", algorithm).await.unwrap());
+        let request = serde_json::json!({
+            "scope": "openid",
+            "response_type": "id_token",
+            "client_id": client_id,
+            "redirect_uri": "https://verifier.example/cb",
+            "response_mode": "direct_post",
+            "client_metadata": { "subject_syntax_types_supported": ["did:test"] },
+            "nonce": "n-0S6_WzA2Mj"
+        });
+        let header = JwsHeader::new(algorithm).with_typ("oauth-authz-req+jwt");
+        let request_object = oid4vc_core::jwt::encode(verifier.clone(), header, request, "did:test")
+            .await
+            .unwrap();
+        (verifier, request_object)
+    }
+
+    /// The keys of `verifier` as its client metadata publishes them.
+    fn jwks_of(verifier: &KeyStoreSubject) -> JwkSet {
+        JwkSet {
+            keys: vec![verifier.public_jwk().clone().with_kid(&verifier.key_id)],
+        }
+    }
+
+    /// A wallet that resolves the key of `verifier`.
+    async fn wallet_knowing(verifier: &KeyStoreSubject) -> KeyStoreSubject {
+        KeyStoreSubject::new("did:test:wallet", "key-1", JwsAlgorithm::EdDSA)
+            .await
+            .unwrap()
+            .knowing(verifier)
+    }
+
+    #[tokio::test]
+    async fn a_request_object_has_to_be_signed_with_an_algorithm_the_provider_takes() {
+        // Each Request Object is signed correctly, and the provider has the key that signed it.
+        for (taken, signed_with) in [
+            (JwsAlgorithm::MlDsa65, JwsAlgorithm::EdDSA),
+            (JwsAlgorithm::MlDsa65, JwsAlgorithm::ES256),
+            (JwsAlgorithm::MlDsa87, JwsAlgorithm::MlDsa44),
+            (JwsAlgorithm::EdDSA, JwsAlgorithm::MlDsa44),
+            (JwsAlgorithm::EdDSA, JwsAlgorithm::ES256),
+        ] {
+            let (verifier, by_did) = request_object_signed_with(signed_with, VERIFIER).await;
+            let (federation_verifier, by_federation) =
+                request_object_signed_with(signed_with, FEDERATION_CLIENT_ID).await;
+            let wallet: SigningSubject = Arc::new(wallet_knowing(&verifier).await);
+            let provider =
+                |supported: Vec<JwsAlgorithm>| Provider::new(wallet.clone(), vec!["did:test"], supported).unwrap();
+            let validate = async |provider: &Provider| {
+                let by_did = provider.validate_request(by_value(VERIFIER, &by_did)).await;
+                let by_federation = provider
+                    .validate_request_with_keys(by_value(FEDERATION_CLIENT_ID, &by_federation), async |_| {
+                        Ok(jwks_of(&federation_verifier))
+                    })
+                    .await;
+                [by_did, by_federation]
+            };
+
+            let refusal = format!("A JWT signed with {signed_with} is not accepted here.");
+            for provider in [
+                provider(vec![taken]),
+                provider(vec![]),
+                provider(vec![signed_with]).with_request_object_algorithms(vec![taken]),
+                provider(vec![signed_with]).with_request_object_algorithms(vec![]),
+            ] {
+                for result in validate(&provider).await {
+                    assert_eq!(format!("{:#}", result.unwrap_err()), refusal);
+                }
+            }
+
+            // The controls: taken, the same Request Objects are valid.
+            for provider in [
+                provider(vec![signed_with]),
+                provider(vec![taken, signed_with]),
+                provider(vec![taken]).with_request_object_algorithms(vec![signed_with]),
+            ] {
+                for result in validate(&provider).await {
+                    assert!(result.is_ok(), "{signed_with}: {:?}", result.err());
+                }
+            }
+        }
+    }
+
+    #[tokio::test]
+    async fn a_request_object_under_a_did_signed_with_a_key_of_another_did_is_refused() {
+        for client_id in ["did:test:another", "decentralized_identifier:did:test:another"] {
+            // Signed correctly by `did:test:verifier`, whose key the wallet resolves, in the name of another DID.
+            let (verifier, request_object) = request_object_signed_with(JwsAlgorithm::EdDSA, client_id).await;
+            let wallet: SigningSubject = Arc::new(wallet_knowing(&verifier).await);
+            let provider = Provider::new(wallet, vec!["did:test"], vec![JwsAlgorithm::EdDSA]).unwrap();
+
+            let error = provider
+                .validate_request(by_value(client_id, &request_object))
+                .await
+                .unwrap_err();
+            assert_eq!(
+                error.to_string(),
+                "The Request Object is not signed with a key of its Client Identifier; it is not processed."
+            );
+        }
+
+        // The control: in its own name, with or without the prefix, the Request Object of the same verifier is valid.
+        for client_id in [VERIFIER.to_string(), format!("decentralized_identifier:{VERIFIER}")] {
+            let (verifier, request_object) = request_object_signed_with(JwsAlgorithm::EdDSA, &client_id).await;
+            let wallet: SigningSubject = Arc::new(wallet_knowing(&verifier).await);
+            let provider = Provider::new(wallet, vec!["did:test"], vec![JwsAlgorithm::EdDSA]).unwrap();
+
+            let request = provider
+                .validate_request(by_value(&client_id, &request_object))
+                .await
+                .unwrap();
+            assert_eq!(request.body.client_id, client_id);
+        }
+    }
+
+    #[tokio::test]
+    async fn the_client_metadata_of_a_request_verified_with_keys_is_removed_by_value_and_by_reference() {
+        // OpenID4VP 1.0, Section 5.9.3: the metadata of an `openid_federation` client is that of its Trust Chain.
+        for client_metadata in [
+            serde_json::json!({ "client_metadata": { "subject_syntax_types_supported": ["did:test"] } }),
+            serde_json::json!({ "client_metadata_uri": "https://verifier.example/client_metadata" }),
+        ] {
+            let verifier = Arc::new(
+                KeyStoreSubject::new(VERIFIER, "key-1", JwsAlgorithm::EdDSA)
+                    .await
+                    .unwrap(),
+            );
+            let mut request = serde_json::json!({
+                "scope": "openid",
+                "response_type": "id_token",
+                "client_id": FEDERATION_CLIENT_ID,
+                "redirect_uri": "https://verifier.example/cb",
+                "response_mode": "direct_post",
+                "nonce": "n-0S6_WzA2Mj"
+            });
+            request
+                .as_object_mut()
+                .unwrap()
+                .extend(client_metadata.as_object().unwrap().clone());
+            let header = JwsHeader::new(JwsAlgorithm::EdDSA).with_typ("oauth-authz-req+jwt");
+            let request_object = oid4vc_core::jwt::encode(verifier.clone(), header, request, "did:test")
+                .await
+                .unwrap();
+
+            let request = with_keys(by_value(FEDERATION_CLIENT_ID, &request_object), jwks_of(&verifier))
+                .await
+                .unwrap();
+
+            let extension = request.body.extension.as_object().unwrap();
+            assert!(!extension.contains_key("client_metadata"), "{client_metadata}");
+            assert!(!extension.contains_key("client_metadata_uri"), "{client_metadata}");
+            assert_eq!(extension["nonce"], "n-0S6_WzA2Mj");
+        }
+    }
+
+    #[tokio::test]
+    async fn a_request_object_is_verified_by_the_verifier_of_the_subject() {
+        let (verifier, by_did) = request_object_signed_with(JwsAlgorithm::EdDSA, VERIFIER).await;
+        let (federation_verifier, by_federation) =
+            request_object_signed_with(JwsAlgorithm::EdDSA, FEDERATION_CLIENT_ID).await;
+        let wallet = Arc::new(WithVerifier::new(wallet_knowing(&verifier).await));
+        let provider = Provider::new(wallet.clone(), vec!["did:test"], vec![JwsAlgorithm::EdDSA]).unwrap();
+
+        provider.validate_request(by_value(VERIFIER, &by_did)).await.unwrap();
+        assert_eq!(wallet.verifier.count(), 1);
+
+        provider
+            .validate_request_with_keys(by_value(FEDERATION_CLIENT_ID, &by_federation), async |_| {
+                Ok(jwks_of(&federation_verifier))
+            })
+            .await
+            .unwrap();
+        assert_eq!(wallet.verifier.count(), 2);
+    }
+
+    #[tokio::test]
+    async fn the_typ_of_a_request_object_is_checked_before_its_algorithm() {
+        let validate = async |header: &str| {
+            // Not signed: the checks under test come before the signature.
+            let request_object = oid4vc_core::test_utils::unsigned_jwt(header, "{}");
+            let by_did = provider().validate_request(by_value(VERIFIER, &request_object)).await;
+            let by_federation = with_keys(by_value(FEDERATION_CLIENT_ID, &request_object), JwkSet::default()).await;
+            [by_did, by_federation].map(|result| format!("{:#}", result.unwrap_err()))
+        };
+
+        // Whatever the algorithm, also one this library does not verify: a Request Object without the `typ` of one
+        // is not processed.
+        for alg in ["EdDSA", "RS256", "RS384", "PS512", "ES512", "HS256", "none"] {
+            for typ in [r#","typ":"JWT""#, ""] {
+                let header = format!(r#"{{"alg":"{alg}","kid":"did:test:verifier#key-1"{typ}}}"#);
+                for error in validate(&header).await {
+                    assert!(
+                        error.contains("not \"oauth-authz-req+jwt\"; it is not processed"),
+                        "{error}"
+                    );
+                }
+            }
+        }
+
+        // With the `typ` of a Request Object, the algorithm is what is refused: where verification starts.
+        for (alg, refusal) in [
+            ("RS384", "Unsupported algorithm RS384"),
+            ("none", "Unsupported algorithm none"),
+            ("HS256", "A JWT signed with a shared secret (HS256) is not accepted."),
+            ("ES256", "A JWT signed with ES256 is not accepted here."),
+        ] {
+            let header = format!(r#"{{"alg":"{alg}","typ":"oauth-authz-req+jwt","kid":"did:test:verifier#key-1"}}"#);
+            for error in validate(&header).await {
+                assert_eq!(error, refusal);
+            }
+        }
     }
 }

@@ -23,6 +23,7 @@ use base64::Engine as _;
 use base64::engine::general_purpose::{STANDARD, URL_SAFE_NO_PAD};
 use libfuzzer_sys::fuzz_target;
 use oid4vc_core::authorization_request::{AuthorizationRequest, Object};
+use oid4vc_core::jwt::{DefaultVerifier, JwsAlgorithm};
 use p256::ecdsa::SigningKey;
 use p256::ecdsa::signature::Signer as _;
 use p256::pkcs8::DecodePrivateKey as _;
@@ -30,6 +31,18 @@ use siopv2::x509::{X509ClientIdentifier, X509Resolver, X509Trust, has_x509_prefi
 
 /// 2027-01-01T00:00:00Z, within the validity of the test certificates.
 const NOW: i64 = 1_798_761_600;
+/// Every asymmetric algorithm, so that the checks behind the algorithm are reached.
+const ACCEPTED: &[JwsAlgorithm] = &[
+    JwsAlgorithm::EdDSA,
+    JwsAlgorithm::ES256,
+    JwsAlgorithm::ES384,
+    JwsAlgorithm::ES256K,
+    JwsAlgorithm::RS256,
+    JwsAlgorithm::PS256,
+    JwsAlgorithm::MlDsa44,
+    JwsAlgorithm::MlDsa65,
+    JwsAlgorithm::MlDsa87,
+];
 
 /// How far `nbf` may lie ahead of the Wallet's clock (`siopv2::provider::NOT_BEFORE_LEEWAY_SECONDS`).
 const NOT_BEFORE_LEEWAY_SECONDS: i64 = 60;
@@ -126,8 +139,8 @@ fn check(client_id: &str, request_object: &str) {
         .clone()
         .with_any_redirect_uri_for([client_id])
         .allowing_plain_http();
-    let lenient = verify_request_object(client_id, request_object, &lenient, NOW);
-    let Ok((request, client)) = verify_request_object(client_id, request_object, &TRUST, NOW) else {
+    let lenient = verify_request_object(client_id, request_object, &lenient, NOW, ACCEPTED, &DefaultVerifier);
+    let Ok((request, client)) = verify_request_object(client_id, request_object, &TRUST, NOW, ACCEPTED, &DefaultVerifier) else {
         return;
     };
     assert!(
