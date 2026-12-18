@@ -222,6 +222,11 @@ impl Provider {
     /// and its signature is checked by the `JwsVerifier` of this provider's subject. A Verifier's certificate is
     /// typically an ES256 key, which a provider signing with EdDSA lists with
     /// [`Self::with_request_object_algorithms`]; RS256 and PS256 need the `rsa` feature with the default verifier.
+    ///
+    /// A request with `response_mode` `direct_post` that has both a `redirect_uri` and a `response_uri` is returned
+    /// authenticated, not refused, so that the caller can send the error response to a URI the certificate covers. The
+    /// caller has to refuse it with an `invalid_request` error (OpenID4VP 1.0, Section 8.2) instead of responding with
+    /// a presentation: [`Self::generate_response`] does not check it.
     #[tracing::instrument(level = "debug", err(Debug), skip(self, authorization_request, trust))]
     pub async fn validate_request_with_x509(
         &self,
@@ -282,6 +287,12 @@ impl Provider {
                 oid4vc_core::send_without_url(self.client.get(authorization_request.body.request_uri.clone()))
                     .await
                     .context("Could not fetch the Request Object")?;
+            // A Request Object is only taken from a successful response, not from the body of an error.
+            let status = response.status();
+            anyhow::ensure!(
+                status.is_success(),
+                "Could not fetch the Request Object: the `request_uri` answered with HTTP status {status}."
+            );
             (client_id, oid4vc_core::read_text(response).await?)
         } else {
             return Err(anyhow::anyhow!("Invalid SIOPv2 authorization request format."));

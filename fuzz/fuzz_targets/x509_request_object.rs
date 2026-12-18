@@ -22,7 +22,7 @@ use std::sync::LazyLock;
 use base64::Engine as _;
 use base64::engine::general_purpose::{STANDARD, URL_SAFE_NO_PAD};
 use libfuzzer_sys::fuzz_target;
-use oid4vc_core::authorization_request::{AuthorizationRequest, Object};
+use oid4vc_core::authorization_request::{AuthorizationRequest, Object, RedirectOrResponseUri};
 use oid4vc_core::jwt::{DefaultVerifier, JwsAlgorithm};
 use p256::ecdsa::SigningKey;
 use p256::ecdsa::signature::Signer as _;
@@ -118,9 +118,13 @@ fn round_trip(request: &AuthorizationRequest<Object>) {
     // WHATWG URL parsing (`url`) is not idempotent for some `file:` URLs (see `authorization_request`), and
     // `request.body.uri` is the only URL of the request that is parsed: the extension keeps its `redirect_uri` and
     // `response_uri` as JSON strings. A `file:` URL there may change once, then stays as it is; the rest of the
-    // request does not change.
+    // request does not change, nor does the kind of URI (`redirect_uri` or `response_uri`).
+    let reparsed = url::Url::parse(request.body.uri.uri().as_str()).expect("a parsed URL parses again");
     let mut expected = request.clone();
-    expected.body.uri = again.body.uri.clone();
+    expected.body.uri = match &request.body.uri {
+        RedirectOrResponseUri::RedirectUri(_) => RedirectOrResponseUri::RedirectUri(reparsed),
+        RedirectOrResponseUri::ResponseUri(_) => RedirectOrResponseUri::ResponseUri(reparsed),
+    };
     assert_eq!(
         again, expected,
         "an accepted request parses back from its JSON but its URL: {json}"
@@ -140,7 +144,13 @@ fn check(client_id: &str, request_object: &str) {
         .with_any_redirect_uri_for([client_id])
         .allowing_plain_http();
     let lenient = verify_request_object(client_id, request_object, &lenient, NOW, ACCEPTED, &DefaultVerifier);
-    let Ok((request, client)) = verify_request_object(client_id, request_object, &TRUST, NOW, ACCEPTED, &DefaultVerifier) else {
+    let Ok((request, client)) =
+        verify_request_object(client_id, request_object, &TRUST, NOW, ACCEPTED, &DefaultVerifier)
+    else {
+        // What only the lenient policy accepts (plain http, another host) round-trips all the same.
+        if let Ok((request, _)) = &lenient {
+            round_trip(request);
+        }
         return;
     };
     assert!(

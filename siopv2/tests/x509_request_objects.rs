@@ -587,6 +587,43 @@ async fn the_provider_verifies_a_request_object_by_reference() {
 }
 
 #[tokio::test]
+async fn a_request_object_is_taken_only_from_a_successful_response() {
+    use wiremock::{
+        Mock, MockServer, ResponseTemplate,
+        matchers::{method, path},
+    };
+    let request_object = signed_by(CLIENT_ID, "leaf");
+    for (status, accepted) in [(200, true), (404, false), (403, false)] {
+        let mock_server = MockServer::start().await;
+        Mock::given(method("GET"))
+            .and(path("/request"))
+            .respond_with(ResponseTemplate::new(status).set_body_string(request_object.clone()))
+            .expect(1)
+            .mount(&mock_server)
+            .await;
+        let request_uri = format!("{}/request", mock_server.uri());
+        let request = format!(
+            "openid4vp://?client_id={}&request_uri={}",
+            encoded(CLIENT_ID),
+            encoded(&request_uri)
+        );
+
+        let result = provider()
+            .with_http_client(reqwest::Client::new())
+            .validate_request_with_x509(request, &trust())
+            .await;
+
+        if accepted {
+            result.unwrap();
+        } else {
+            let error = format!("{:#}", result.unwrap_err());
+            assert!(error.contains(&status.to_string()), "{error}");
+            assert!(!error.contains(&request_uri), "{error}");
+        }
+    }
+}
+
+#[tokio::test]
 async fn parameters_repeated_outside_the_request_object_are_ignored() {
     let request = format!(
         "{}&response_type=vp_token&response_mode=direct_post&response_uri={}&nonce=open&state=open",
