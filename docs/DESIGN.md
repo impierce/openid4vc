@@ -335,7 +335,13 @@ SIOPv2 draft 13: the wallet acts as an OpenID Provider and issues ID tokens abou
   requested (`ClaimRequest`, with `essential`/`value`/`values`) and the asserted (`ClaimValue`)
   shape of the standard claims, including `Address`.
 - **`Provider`** (wallet side): `validate_request` parses a request string (by value, by reference
-  or object), fetching `request_uri` when needed and verifying the request JWT;
+  or object), fetching `request_uri` when needed and verifying the request JWT with the key its `kid`
+  names; `validate_request_with_keys` with the keys the caller looks up for its client
+  (`openid_federation`); `validate_request_with_x509` with the leaf of its `x5c` chain, once the chain
+  validates against the trust anchors the caller gives in an `X509Trust` (`x509_san_dns`,
+  `x509_hash`; the pure `x509::verify_request_object` does the same for a Request Object at hand,
+  ADR 0005). All three take a Request Object only under `request_object_algorithms` and verify it
+  with the `JwsVerifier` of the provider's subject;
   `get_matching_signing_algorithm` / `get_matching_subject_syntax_type` intersect what the
   verifier accepts with what the wallet supports; `generate_response`; `send_response` posts the
   response (`direct_post`) or returns it for a redirect.
@@ -386,7 +392,11 @@ Thin, opinionated wrappers plus the only server in the workspace:
   application with a policy of its own (pinned roots, a test CA or local endpoints in development, a
   proxy) gives its `reqwest::Client` to `Wallet::with_http_client` and `Provider::with_http_client` (or
   `ProviderManager::with_http_client`), and the protections are then its own. The `Provider` hands its
-  client to the `Extension` functions that fetch `client_metadata_uri`.
+  client to the `Extension` functions that fetch `client_metadata_uri`. A `request_uri`,
+  `credential_offer_uri` or `client_metadata_uri` gives access to what it points at, so a failed fetch
+  of one, and a failed body read, is reported without the URL (`send_without_url`,
+  `error_without_url`): at most the host is named. The `Provider` sends its response the same way,
+  and logs only the host of the `redirect_uri` or `response_uri`.
 - **Errors**: `thiserror` enums where the type is new (`VpTokenValidationError`,
   `DcqlQueryError`, `OID4VCError<T>`); `anyhow::Result` on most older APIs (see Known gaps).
 - **Tracing**: `tracing` spans and events on the public entry points (`#[tracing::instrument]`).
