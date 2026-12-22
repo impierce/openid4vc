@@ -13,7 +13,9 @@ pub mod types;
 pub mod utils;
 
 pub use authentication::{sign::Sign, subject::Subject, validator::Validator, verify::Verify};
-pub use http::{MAX_RESPONSE_BODY, PublicHosts, http_client, read_body, read_json, read_text};
+pub use http::{
+    MAX_RESPONSE_BODY, PublicHosts, error_without_url, http_client, read_body, read_json, read_text, send_without_url,
+};
 use rand::{RngExt, distr::Alphanumeric};
 pub use rfc7519_claims::RFC7519Claims;
 use serde::Serialize;

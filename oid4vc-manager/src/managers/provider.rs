@@ -7,7 +7,7 @@ use oid4vc_core::{
     openid4vc_extension::{Extension, OpenID4VC, ResponseHandle},
 };
 use reqwest::StatusCode;
-use siopv2::Provider;
+use siopv2::{Provider, X509Client, X509Trust};
 use std::sync::Arc;
 
 /// Manager struct for [`siopv2::Provider`].
@@ -57,6 +57,18 @@ impl ProviderManager {
         tracing::debug!("ProviderManager: validating request with keys of its client");
         self.provider
             .validate_request_with_keys(authorization_request, keys_of)
+            .await
+    }
+
+    /// See [`Provider::validate_request_with_x509`].
+    pub async fn validate_request_with_x509(
+        &self,
+        authorization_request: String,
+        trust: &X509Trust,
+    ) -> Result<(AuthorizationRequest<Object>, X509Client)> {
+        tracing::debug!("ProviderManager: validating request of a client with an X.509 certificate");
+        self.provider
+            .validate_request_with_x509(authorization_request, trust)
             .await
     }
 

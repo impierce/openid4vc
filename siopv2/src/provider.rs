@@ -1,4 +1,5 @@
-use anyhow::Result;
+use crate::x509::{X509Client, X509Trust};
+use anyhow::{Context as _, Result};
 use oid4vc_core::utils::form_urlencoded::to_form_urlencoded_string;
 use oid4vc_core::{
     SubjectSyntaxType, Validator,
@@ -90,30 +91,44 @@ impl Provider {
     /// that is not a DID is not authenticated here: whether to accept either is the caller's decision.
     ///
     /// A Request Object is refused when its `exp` is past or its `nbf` is to come (both optional), as in
-    /// [`Self::validate_request_with_keys`].
+    /// [`Self::validate_request_with_keys`]. A Request Object without `exp` never expires: a replay of it is the
+    /// caller's to refuse, by its `nonce` or `state`.
     ///
     /// A Client Identifier with the `openid_federation:` prefix is refused: its Request Object has to be signed with
-    /// the keys of its Trust Chain, see [`Self::validate_request_with_keys`].
-    #[tracing::instrument(level = "debug", err, skip(self, authorization_request))]
+    /// the keys of its Trust Chain, see [`Self::validate_request_with_keys`]. So is one with the `x509_san_dns:` or
+    /// `x509_hash:` prefix, signed or not: its Request Object has to be signed with the key of its certificate, see
+    /// [`Self::validate_request_with_x509`].
+    #[tracing::instrument(level = "debug", err(Debug), skip(self, authorization_request))]
     pub async fn validate_request(&self, authorization_request: String) -> Result<AuthorizationRequest<Object>> {
         tracing::debug!("Validating SIOPv2 authorization request");
         if !has_request_object(&authorization_request)
             && let Ok(authorization_request) = authorization_request.parse::<AuthorizationRequest<Object>>()
         {
             ensure_not_federation(&authorization_request.body.client_id)?;
+            ensure_not_x509(&authorization_request.body.client_id)?;
             tracing::info!(client_id = %authorization_request.body.client_id, "Successfully validated SIOPv2 authorization request");
             return Ok(authorization_request);
         }
         let validator = Validator::Subject(self.subject.clone());
-        self.validate_request_object(authorization_request, async |client_id, request_object| {
-            ensure_not_federation(&client_id)?;
-            ensure_signed_by_client(&request_object, &client_id)?;
-            let authorization_request: AuthorizationRequest<Object> = validator
-                .decode(request_object, self.request_object_algorithms())
-                .await?;
-            ensure_valid_now(&authorization_request.body.rfc7519_claims)?;
-            Ok(authorization_request)
-        })
+        let check_client_id = |client_id: &str| {
+            ensure_not_federation(client_id)?;
+            ensure_not_x509(client_id)
+        };
+        self.validate_request_object(
+            authorization_request,
+            check_client_id,
+            async |client_id, request_object| {
+                ensure_signed_by_client(&request_object, &client_id)?;
+                let authorization_request: AuthorizationRequest<Object> = validator
+                    .decode(request_object, self.request_object_algorithms())
+                    .await?;
+                ensure_valid_at(
+                    &authorization_request.body.rfc7519_claims,
+                    chrono::Utc::now().timestamp(),
+                )?;
+                Ok(authorization_request)
+            },
+        )
         .await
     }
 
@@ -128,7 +143,13 @@ impl Provider {
     /// does; a `kid` is not resolved as a DID URL. The Request Object has to be signed with one of
     /// [`Self::request_object_algorithms`].
     ///
-    /// The Request Object is refused when its `exp` is past or its `nbf` is to come (both optional). Its `iss` is
+    /// A Client Identifier that such keys cannot authenticate is refused before `keys_of` is called: one with the
+    /// `x509_san_dns:` or `x509_hash:` prefix (see [`Self::validate_request_with_x509`]), with the
+    /// `verifier_attestation:` prefix, or with the `redirect_uri:` prefix. Keys taken from the request itself, such as
+    /// the `jwks` of its `client_metadata`, authenticate nothing.
+    ///
+    /// The Request Object is refused when its `exp` is past or its `nbf` is to come (both optional; without `exp`, it
+    /// never expires). Its `iss` is
     /// ignored: "if it is present, the Wallet MUST ignore it" (OpenID4VP 1.0, Section 5). A request without a Request
     /// Object is refused: it carries no signature to verify.
     ///
@@ -136,7 +157,7 @@ impl Provider {
     /// parameter, if present in the Authorization Request, MUST be ignored when this Client Identifier Prefix is used".
     /// Before converting the request to an extension's, the caller puts the metadata it resolved for the client in
     /// `body.extension` (as `client_metadata`).
-    #[tracing::instrument(level = "debug", err, skip(self, authorization_request, keys_of))]
+    #[tracing::instrument(level = "debug", err(Debug), skip(self, authorization_request, keys_of))]
     pub async fn validate_request_with_keys<F, Fut>(
         &self,
         authorization_request: String,
@@ -152,22 +173,31 @@ impl Provider {
             "The authorization request has no Request Object; its client cannot be authenticated with keys."
         );
         let mut authorization_request = self
-            .validate_request_object(authorization_request, async |client_id, request_object| {
-                // Refused before the keys of the client are asked for: the lookup is the caller's, and may be remote.
-                oid4vc_core::jwt::decode_header(&request_object)?.algorithm_among(self.request_object_algorithms())?;
-                let jwks = keys_of(client_id.clone()).await?;
-                let claims: serde_json::Value = oid4vc_core::jwt::decode_with_jwks(
-                    &request_object,
-                    &jwks,
-                    self.request_object_algorithms(),
-                    self.subject.jws_verifier(),
-                )?;
-                // The claims are left out of the error: they are the verifier's request.
-                let authorization_request: AuthorizationRequest<Object> = serde_json::from_value(claims)
-                    .map_err(|_| anyhow::anyhow!("The Request Object is not an authorization request."))?;
-                ensure_valid_now(&authorization_request.body.rfc7519_claims)?;
-                Ok(authorization_request)
-            })
+            .validate_request_object(
+                authorization_request,
+                ensure_authenticated_by_keys,
+                async |client_id, request_object| {
+                    // Refused before the keys of the client are asked for: the lookup is the caller's, and may be
+                    // remote.
+                    oid4vc_core::jwt::decode_header(&request_object)?
+                        .algorithm_among(self.request_object_algorithms())?;
+                    let jwks = keys_of(client_id.clone()).await?;
+                    let claims: serde_json::Value = oid4vc_core::jwt::decode_with_jwks(
+                        &request_object,
+                        &jwks,
+                        self.request_object_algorithms(),
+                        self.subject.jws_verifier(),
+                    )?;
+                    // The claims are left out of the error: they are the verifier's request.
+                    let authorization_request: AuthorizationRequest<Object> = serde_json::from_value(claims)
+                        .map_err(|_| anyhow::anyhow!("The Request Object is not an authorization request."))?;
+                    ensure_valid_at(
+                        &authorization_request.body.rfc7519_claims,
+                        chrono::Utc::now().timestamp(),
+                    )?;
+                    Ok(authorization_request)
+                },
+            )
             .await?;
         if let Some(extension) = authorization_request.body.extension.as_object_mut() {
             extension.remove("client_metadata");
@@ -176,28 +206,93 @@ impl Provider {
         Ok(authorization_request)
     }
 
+    /// Like [`Self::validate_request`], for a Client Identifier with the `x509_san_dns:` or `x509_hash:` prefix
+    /// ([OpenID4VP 1.0, Section 5.9.3](https://openid.net/specs/openid-4-verifiable-presentations-1_0.html#section-5.9.3)):
+    /// the Request Object is verified with the key of the leaf certificate in its `x5c` header, once the chain
+    /// validates against the trust anchors of `trust`, as [`crate::x509::verify_request_object`] describes. Returns
+    /// the request together with its Verifier: the DNS name or hash the certificate authenticates, and the
+    /// certificates.
+    ///
+    /// A request without a Request Object is refused, as is a Client Identifier with any other prefix: "The request
+    /// MUST be signed with the private key corresponding to the public key in the leaf X.509 certificate". A `kid` in
+    /// the Request Object is never resolved. Parameters repeated outside the Request Object are ignored, as in
+    /// [`Self::validate_request`].
+    ///
+    /// As on the other paths, the Request Object has to be signed with one of [`Self::request_object_algorithms`],
+    /// and its signature is checked by the `JwsVerifier` of this provider's subject. A Verifier's certificate is
+    /// typically an ES256 key, which a provider signing with EdDSA lists with
+    /// [`Self::with_request_object_algorithms`]; RS256 and PS256 need the `rsa` feature with the default verifier.
+    ///
+    /// A request with `response_mode` `direct_post` that has both a `redirect_uri` and a `response_uri` is returned
+    /// authenticated, not refused, so that the caller can send the error response to a URI the certificate covers. The
+    /// caller has to refuse it with an `invalid_request` error (OpenID4VP 1.0, Section 8.2) instead of responding with
+    /// a presentation: [`Self::generate_response`] does not check it.
+    #[tracing::instrument(level = "debug", err(Debug), skip(self, authorization_request, trust))]
+    pub async fn validate_request_with_x509(
+        &self,
+        authorization_request: String,
+        trust: &X509Trust,
+    ) -> Result<(AuthorizationRequest<Object>, X509Client)> {
+        tracing::debug!("Validating SIOPv2 authorization request of a client with an X.509 certificate");
+        anyhow::ensure!(
+            has_request_object(&authorization_request),
+            "The authorization request has no Request Object; a client with an X.509 Client Identifier Prefix signs its \
+             requests."
+        );
+        let mut client = None;
+        let authorization_request = self
+            .validate_request_object(
+                authorization_request,
+                crate::x509::ensure_client_identifier,
+                async |client_id, request_object| {
+                    let (authorization_request, verified) = crate::x509::verify_request_object(
+                        &client_id,
+                        &request_object,
+                        trust,
+                        chrono::Utc::now().timestamp(),
+                        self.request_object_algorithms(),
+                        self.subject.jws_verifier(),
+                    )?;
+                    client = Some(verified);
+                    Ok(authorization_request)
+                },
+            )
+            .await?;
+        let client = client.ok_or_else(|| anyhow::anyhow!("The Request Object has not been verified."))?;
+        Ok((authorization_request, client))
+    }
+
     /// Reads the Request Object of a request passed by value (`request`) or by reference (`request_uri`), checks its
     /// `typ`, decodes it with `decode` (given the Client Identifier of the request and the Request Object) and checks
-    /// that the Request Object names the same Client Identifier.
+    /// that the Request Object names the same Client Identifier. `check_client_id` gets the Client Identifier of the
+    /// request first, so that a request this path refuses anyway makes the Wallet fetch no `request_uri`.
     async fn validate_request_object(
         &self,
         authorization_request: String,
+        check_client_id: impl FnOnce(&str) -> Result<()>,
         decode: impl AsyncFnOnce(String, String) -> Result<AuthorizationRequest<Object>>,
     ) -> Result<AuthorizationRequest<Object>> {
         let (client_id, request_object) = if let Ok(authorization_request) =
             AuthorizationRequest::<ByValue>::from_str(&authorization_request)
         {
             let client_id = authorization_request.body.client_id().clone();
+            check_client_id(&client_id)?;
             (client_id, authorization_request.body.request)
         } else if let Ok(authorization_request) = AuthorizationRequest::<ByReference>::from_str(&authorization_request)
         {
             let client_id = authorization_request.body.client_id().clone();
-            let builder = self.client.get(authorization_request.body.request_uri.clone());
+            check_client_id(&client_id)?;
             // The `request_uri` is left out of the error: it gives access to the request.
-            let response = builder.send().await.map_err(|error| match error {
-                reqwest_middleware::Error::Reqwest(error) => anyhow::Error::new(error.without_url()),
-                reqwest_middleware::Error::Middleware(error) => error,
-            })?;
+            let response =
+                oid4vc_core::send_without_url(self.client.get(authorization_request.body.request_uri.clone()))
+                    .await
+                    .context("Could not fetch the Request Object")?;
+            // A Request Object is only taken from a successful response, not from the body of an error.
+            let status = response.status();
+            anyhow::ensure!(
+                status.is_success(),
+                "Could not fetch the Request Object: the `request_uri` answered with HTTP status {status}."
+            );
             (client_id, oid4vc_core::read_text(response).await?)
         } else {
             return Err(anyhow::anyhow!("Invalid SIOPv2 authorization request format."));
@@ -253,7 +348,9 @@ impl Provider {
         let redirect_uri = authorization_request.body.uri.uri().to_string();
         let state = authorization_request.body.state.clone();
 
-        tracing::info!(%redirect_uri, "Generating SIOPv2 authorization response");
+        // Only the host is logged: the path or query of a `response_uri` can identify the transaction.
+        let redirect_host = authorization_request.body.uri.uri().host_str().unwrap_or_default();
+        tracing::info!(%redirect_host, "Generating SIOPv2 authorization response");
 
         let signing_algorithm = self.get_matching_signing_algorithm(authorization_request).await?;
         let subject_syntax_type = self.get_matching_subject_syntax_type(authorization_request).await?;
@@ -272,22 +369,30 @@ impl Provider {
         E::build_authorization_response(jwts, input, redirect_uri, state)
     }
 
-    #[tracing::instrument(level = "debug", err, skip(self, authorization_response))]
+    #[tracing::instrument(level = "debug", err(Debug), skip(self, authorization_response))]
     pub async fn send_response<E: Extension>(
         &self,
         authorization_response: &AuthorizationResponse<E>,
     ) -> Result<StatusCode> {
-        tracing::info!(redirect_uri = %authorization_response.redirect_uri, "Sending SIOPv2 authorization response");
+        let redirect_uri = url::Url::parse(&authorization_response.redirect_uri)
+            .map_err(|_| anyhow::anyhow!("The `redirect_uri` or `response_uri` of the response is not a URL."))?;
+        // Only the host is logged, and it is left out of a failure: the path or query of a `response_uri` can
+        // identify the transaction.
+        tracing::info!(
+            redirect_host = redirect_uri.host_str().unwrap_or_default(),
+            "Sending SIOPv2 authorization response"
+        );
         let encoded = to_form_urlencoded_string(&authorization_response)
             .map_err(|err| anyhow::anyhow!("Failed to encode authorization response: {err}"))?;
 
-        let response = self
-            .client
-            .post(authorization_response.redirect_uri.clone())
-            .header("Content-Type", "application/x-www-form-urlencoded")
-            .body(encoded)
-            .send()
-            .await?;
+        let response = oid4vc_core::send_without_url(
+            self.client
+                .post(redirect_uri)
+                .header("Content-Type", "application/x-www-form-urlencoded")
+                .body(encoded),
+        )
+        .await
+        .context("Could not send the authorization response")?;
 
         let status = response.status();
         tracing::debug!(?status, "Received response from relying party callback");
@@ -299,15 +404,18 @@ impl Provider {
 /// Parameter is not present or does not have the value oauth-authz-req+jwt" (OpenID4VP 1.0, Section 5; RFC 9101,
 /// Section 10.8). Compared as a media type (RFC 7515, Section 4.1.9): case-insensitively, `application/` optional.
 fn ensure_request_object_typ(request_object: &str) -> Result<()> {
-    let header = oid4vc_core::jwt::decode_header(request_object)?;
-    let typ = header.typ().map(str::to_ascii_lowercase);
-    let typ = typ
+    ensure_typ(oid4vc_core::jwt::decode_header(request_object)?.typ())
+}
+
+/// Refuses a Request Object whose `typ` is `typ`, unless it is `oauth-authz-req+jwt`, as [`ensure_request_object_typ`].
+pub(crate) fn ensure_typ(typ: Option<&str>) -> Result<()> {
+    let lowercase = typ.map(str::to_ascii_lowercase);
+    let media_type = lowercase
         .as_deref()
         .map(|typ| typ.strip_prefix("application/").unwrap_or(typ));
     anyhow::ensure!(
-        typ == Some("oauth-authz-req+jwt"),
-        "The Request Object's typ is {:?}, not \"oauth-authz-req+jwt\"; it is not processed.",
-        header.typ()
+        media_type == Some("oauth-authz-req+jwt"),
+        "The Request Object's typ is {typ:?}, not \"oauth-authz-req+jwt\"; it is not processed."
     );
     Ok(())
 }
@@ -381,13 +489,43 @@ fn ensure_not_federation(client_id: &str) -> Result<()> {
     Ok(())
 }
 
+/// Refuses an `x509_san_dns:` or `x509_hash:` Client Identifier on a path that does not verify Request Objects under
+/// `x5c`: anyone could send a request in the name of any DNS name or certificate.
+fn ensure_not_x509(client_id: &str) -> Result<()> {
+    anyhow::ensure!(
+        !crate::x509::has_x509_prefix(client_id),
+        "A Client Identifier with an X.509 prefix is not authenticated by the key the `kid` names, by keys looked up \
+         for it, nor without a signature: its Request Object is verified with the key of its certificate, see \
+         `Provider::validate_request_with_x509`."
+    );
+    Ok(())
+}
+
+/// Refuses a Client Identifier that keys looked up for it cannot authenticate (see
+/// [`Provider::validate_request_with_keys`]): an X.509 prefix (the key of the certificate in the `x5c` header), the
+/// `verifier_attestation:` prefix (the `cnf` key of the attestation in the `jwt` header, which the lookup does not
+/// see) and the `redirect_uri:` prefix (requests "cannot be signed", OpenID4VP 1.0, Section 5.9.3).
+fn ensure_authenticated_by_keys(client_id: &str) -> Result<()> {
+    ensure_not_x509(client_id)?;
+    for prefix in ["verifier_attestation:", "redirect_uri:"] {
+        anyhow::ensure!(
+            !client_id.starts_with(prefix),
+            "A Client Identifier with the `{}` prefix is not authenticated by keys looked up for it; the Request \
+             Object is not processed.",
+            prefix.trim_end_matches(':')
+        );
+    }
+    Ok(())
+}
+
 /// How far the `nbf` of a Request Object may lie ahead of the wallet's clock, which can run behind the Verifier's.
 const NOT_BEFORE_LEEWAY_SECONDS: i64 = 60;
 
-/// Refuses a Request Object whose `exp` is past, or whose `nbf` is to come (RFC 7519, Sections 4.1.4 and 4.1.5). Both
-/// are optional. Its `iss` is not looked at: "if it is present, the Wallet MUST ignore it" (OpenID4VP 1.0, Section 5).
-fn ensure_valid_now(claims: &oid4vc_core::RFC7519Claims) -> Result<()> {
-    let now = chrono::Utc::now().timestamp();
+/// Refuses a Request Object whose `exp` is past at `now` (seconds since the Unix epoch), or whose `nbf` is to come
+/// (RFC 7519, Sections 4.1.4 and 4.1.5). Both are optional: a Request Object without `exp` never expires, and OpenID4VP
+/// 1.0 does not require one. Its `iss` is not looked at: "if it is present, the Wallet
+/// MUST ignore it" (OpenID4VP 1.0, Section 5).
+pub(crate) fn ensure_valid_at(claims: &oid4vc_core::RFC7519Claims, now: i64) -> Result<()> {
     if let Some(exp) = claims.exp {
         anyhow::ensure!(exp > now, "The Request Object has expired; it is not processed.");
     }
@@ -692,6 +830,63 @@ mod tests {
         )
     }
 
+    #[tokio::test]
+    async fn a_request_uri_that_cannot_be_fetched_is_left_out_of_the_error() {
+        const SECRET: &str = "s3cr3t-request-handle";
+        // A builder error (the default client speaks HTTPS only) and an address `PublicHosts` refuses, both after the
+        // retry middleware.
+        for (request_uri, cause) in [
+            (
+                format!("http://verifier.example/request/{SECRET}?token={SECRET}"),
+                "URL scheme is not allowed",
+            ),
+            (
+                format!("https://127.0.0.1/request/{SECRET}?token={SECRET}"),
+                "`127.0.0.1` is not a public address",
+            ),
+        ] {
+            let request = format!("openid://?client_id=did:test:123&request_uri={}", encoded(&request_uri));
+            let error = format!("{:#}", provider().validate_request(request).await.unwrap_err());
+            assert!(error.starts_with("Could not fetch the Request Object"), "{error}");
+            assert!(error.contains(cause), "{error}");
+            for part in [SECRET, "token=", "/request/", "for url"] {
+                assert!(!error.contains(part), "{part:?} in {error}");
+            }
+        }
+    }
+
+    #[tokio::test]
+    async fn a_response_that_cannot_be_sent_leaves_its_uri_out_of_the_error() {
+        const SECRET: &str = "s3cr3t-transaction";
+        for (redirect_uri, cause) in [
+            (
+                format!("http://verifier.example/post/{SECRET}?transaction={SECRET}"),
+                "URL scheme is not allowed",
+            ),
+            (
+                format!("https://127.0.0.1/post/{SECRET}?transaction={SECRET}"),
+                "`127.0.0.1` is not a public address",
+            ),
+        ] {
+            let response = AuthorizationResponse::<SIOPv2> {
+                redirect_uri,
+                state: None,
+                extension: crate::siopv2::AuthorizationResponseParameters {
+                    id_token: "eyJ9.e30.".to_string(),
+                },
+            };
+            let error = format!("{:#}", provider().send_response(&response).await.unwrap_err());
+            assert!(
+                error.starts_with("Could not send the authorization response"),
+                "{error}"
+            );
+            assert!(error.contains(cause), "{error}");
+            for part in [SECRET, "transaction=", "/post/", "for url"] {
+                assert!(!error.contains(part), "{part:?} in {error}");
+            }
+        }
+    }
+
     fn provider() -> Provider {
         let subject = TestSubject::new("did:test:123".to_string(), "key_id".to_string()).unwrap();
         Provider::new(Arc::new(subject), vec!["did:test"], vec![JwsAlgorithm::EdDSA]).unwrap()
@@ -718,6 +913,93 @@ mod tests {
         // Section 5.9.3): the caller puts the metadata of the Trust Chain in its place.
         assert_eq!(authorization_request.body.extension.get("client_metadata"), None);
         assert_eq!(authorization_request.body.extension["nonce"], "n-0S6_WzA2Mj");
+    }
+
+    #[tokio::test]
+    async fn keys_looked_up_do_not_authenticate_clients_authenticated_otherwise() {
+        // A caller taking the keys from the request itself (the `jwks` of its `client_metadata`) would otherwise
+        // authenticate `x509_san_dns:anything` with any key.
+        for (client_id, expected) in [
+            ("x509_san_dns:verifier.example", "X.509 prefix"),
+            ("x509_hash:Uvo3HtuIxuhC92rShpgqcT3YXwrqRxWEviRiA0OZszk", "X.509 prefix"),
+            ("verifier_attestation:verifier.example", "`verifier_attestation` prefix"),
+            ("redirect_uri:https://verifier.example/cb", "`redirect_uri` prefix"),
+        ] {
+            let (request_object, jwks) = federation_request_object(client_id).await;
+            let looked_up = std::sync::atomic::AtomicBool::new(false);
+            let error = provider()
+                .validate_request_with_keys(by_value(client_id, &request_object), async |_| {
+                    looked_up.store(true, std::sync::atomic::Ordering::SeqCst);
+                    Ok(jwks)
+                })
+                .await
+                .unwrap_err()
+                .to_string();
+            assert!(error.contains(expected), "{client_id}: {error}");
+            assert!(!looked_up.into_inner(), "{client_id}: keys looked up");
+        }
+    }
+
+    #[tokio::test]
+    async fn a_request_uri_is_not_fetched_for_a_client_identifier_the_path_refuses() {
+        use wiremock::{Mock, MockServer, ResponseTemplate, matchers::method};
+        let mock_server = MockServer::start().await;
+        // The mock verifies on drop that nothing fetched the `request_uri`.
+        Mock::given(method("GET"))
+            .respond_with(ResponseTemplate::new(200).set_body_string("eyJ9.e30."))
+            .expect(0)
+            .mount(&mock_server)
+            .await;
+        let request = |client_id: &str| {
+            format!(
+                "openid://?client_id={}&request_uri={}",
+                encoded(client_id),
+                encoded(&format!("{}/request", mock_server.uri()))
+            )
+        };
+        let provider = provider().with_http_client(reqwest::Client::new());
+        let trust =
+            crate::X509Trust::new(crate::x509::X509Resolver::from_pem(include_str!("../tests/x509/root.pem")).unwrap());
+
+        for client_id in [
+            "x509_san_dns:verifier.example",
+            "x509_hash:Uvo3HtuIxuhC92rShpgqcT3YXwrqRxWEviRiA0OZszk",
+            FEDERATION_CLIENT_ID,
+        ] {
+            assert!(
+                provider.validate_request(request(client_id)).await.is_err(),
+                "{client_id}"
+            );
+        }
+        for client_id in [
+            "x509_san_dns:verifier.example",
+            "verifier_attestation:verifier.example",
+            "redirect_uri:https://verifier.example/cb",
+        ] {
+            let keys_of = async |_: String| -> Result<JwkSet> { panic!("keys looked up for {client_id}") };
+            assert!(
+                provider
+                    .validate_request_with_keys(request(client_id), keys_of)
+                    .await
+                    .is_err(),
+                "{client_id}"
+            );
+        }
+        for client_id in [
+            "did:test:123",
+            FEDERATION_CLIENT_ID,
+            "x509_san_dns:verifier_example",
+            "x509_san_dns:*.verifier.example",
+            "x509_hash:not-a-hash",
+        ] {
+            assert!(
+                provider
+                    .validate_request_with_x509(request(client_id), &trust)
+                    .await
+                    .is_err(),
+                "{client_id}"
+            );
+        }
     }
 
     #[tokio::test]
@@ -932,6 +1214,33 @@ mod tests {
         }
     }
 
+    #[tokio::test]
+    async fn a_did_signed_request_object_under_a_prefix_authenticated_otherwise_is_refused() {
+        // Signed with a key of `did:test:123`, which the subject resolves, in the name of a client the `kid` does not
+        // authenticate: with the DID after the prefix, and with another identifier.
+        for client_id in [
+            "x509_san_dns:did:test:123",
+            "x509_hash:did:test:123",
+            "verifier_attestation:did:test:123",
+            "redirect_uri:did:test:123",
+            "x509_san_dns:verifier.example",
+            "x509_hash:Uvo3HtuIxuhC92rShpgqcT3YXwrqRxWEviRiA0OZszk",
+        ] {
+            let (request_object, _) =
+                signed_request_object(client_id, "oauth-authz-req+jwt", serde_json::json!({})).await;
+
+            let error = provider()
+                .validate_request(by_value(client_id, &request_object))
+                .await
+                .unwrap_err()
+                .to_string();
+            assert!(
+                error.contains("not authenticated by the key the `kid` names"),
+                "{client_id}: {error}"
+            );
+        }
+    }
+
     const OPEN_CLIENT_ID: &str = "https://verifier.example";
 
     /// The request followed by the parameters of a request in the open, with another `redirect_uri` and `nonce` than
@@ -1042,10 +1351,11 @@ mod tests {
 
     /// The futures can be awaited where a `Send` future is needed, as in a wallet's reducers.
     #[allow(dead_code)]
-    fn validation_futures_are_send(provider: &Provider, jwks: JwkSet) {
+    fn validation_futures_are_send(provider: &Provider, jwks: JwkSet, trust: &X509Trust) {
         fn send<T: Send>(_: T) {}
         send(provider.validate_request(String::new()));
         send(provider.validate_request_with_keys(String::new(), async move |_| Ok(jwks)));
+        send(provider.validate_request_with_x509(String::new(), trust));
     }
 
     use oid4vc_core::test_utils::{KeyStoreSubject, WithVerifier};

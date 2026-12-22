@@ -20,7 +20,7 @@ use crate::notification_request::{NotificationEvent, NotificationRequest};
 use crate::proof::{ProofKeyReference, ProofType};
 use crate::proofs::Proofs;
 use crate::{credential_response::CredentialResponse, token_request::TokenRequest, token_response::TokenResponse};
-use anyhow::{Result, anyhow};
+use anyhow::{Context as _, Result, anyhow};
 use oid4vc_core::SubjectSyntaxType;
 use oid4vc_core::authentication::subject::SigningSubject;
 use oid4vc_core::jwt::JwsAlgorithm;
@@ -91,14 +91,16 @@ impl Wallet {
 
     // Only the host of `credential_offer_uri` is logged: a plain GET on the full URI returns the Credential Offer,
     // including any `pre-authorized_code` (OID4VCI 1.0, Section 4.1.3), so the URI is as sensitive as that code.
-    #[tracing::instrument(level = "debug", err, skip(self, credential_offer_uri))]
+    #[tracing::instrument(level = "debug", err(Debug), skip(self, credential_offer_uri))]
     pub async fn get_credential_offer(&self, credential_offer_uri: Url) -> Result<CredentialOfferParameters> {
         tracing::info!(
             credential_offer_host = credential_offer_uri.host_str().unwrap_or_default(),
             "Fetching credential offer"
         );
-        tracing::trace!(%credential_offer_uri, "Credential offer URI");
-        let response = self.client.get(credential_offer_uri).send().await?;
+        // The URI is left out of the error, as out of the logs.
+        let response = oid4vc_core::send_without_url(self.client.get(credential_offer_uri))
+            .await
+            .context("Could not fetch the Credential Offer")?;
         let status = response.status();
         let text = oid4vc_core::read_text(response)
             .await
@@ -1026,6 +1028,38 @@ pub mod tests {
             .await
             .unwrap_err();
         assert!(format!("{error:#}").contains("is not a public address"), "{error:#}");
+    }
+
+    #[tokio::test]
+    async fn a_credential_offer_uri_that_cannot_be_fetched_is_left_out_of_the_error() {
+        const SECRET: &str = "s3cr3t-pre-authorized-offer";
+        let wallet: Wallet = Wallet::new(
+            Arc::new(TestSubject::default()),
+            vec!["did:test"],
+            vec![JwsAlgorithm::EdDSA],
+        )
+        .unwrap();
+        for (credential_offer_uri, cause) in [
+            (
+                format!("http://issuer.example/offer/{SECRET}?id={SECRET}"),
+                "URL scheme is not allowed",
+            ),
+            (
+                format!("https://127.0.0.1/offer/{SECRET}?id={SECRET}"),
+                "`127.0.0.1` is not a public address",
+            ),
+        ] {
+            let error = wallet
+                .get_credential_offer(credential_offer_uri.parse().unwrap())
+                .await
+                .unwrap_err();
+            let error = format!("{error:#}");
+            assert!(error.starts_with("Could not fetch the Credential Offer"), "{error}");
+            assert!(error.contains(cause), "{error}");
+            for part in [SECRET, "id=", "/offer/", "for url"] {
+                assert!(!error.contains(part), "{part:?} in {error}");
+            }
+        }
     }
 
     #[tokio::test]

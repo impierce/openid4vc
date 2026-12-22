@@ -47,11 +47,90 @@ impl Middleware for PublicHosts {
             _ => None,
         };
         if let Some(ip) = ip.filter(|ip| !is_public(*ip)) {
-            return Err(reqwest_middleware::Error::Middleware(anyhow!(
-                "`{ip}` is not a public address"
-            )));
+            return Err(reqwest_middleware::Error::Middleware(NotPublic(ip).into()));
         }
         next.run(request, extensions).await
+    }
+}
+
+/// The error of [`PublicHosts`].
+#[derive(Debug, thiserror::Error)]
+#[error("`{0}` is not a public address")]
+struct NotPublic(IpAddr);
+
+/// Sends `request`, failing with an error that carries no part of its URL but the host (see [`error_without_url`]).
+pub async fn send_without_url(request: reqwest_middleware::RequestBuilder) -> anyhow::Result<reqwest::Response> {
+    request.send().await.map_err(error_without_url)
+}
+
+/// `error` without the URL of its request. A `reqwest` error names the URL it failed for, and a URL the other party
+/// chooses (a `request_uri`, a `credential_offer_uri`) gives access to what it points at, so it stays out of an error
+/// that is logged or shown. What is left names at most the host: the address [`PublicHosts`] refused, or the host the
+/// resolver of [`http_client`] found no public address for.
+///
+/// Errors of `reqwest`, of the retry middleware the crates add and of [`PublicHosts`] keep their message without the
+/// URL; an error of another middleware, which may carry the URL, is replaced by a message of its own (no URL can be
+/// stripped from an error of a type unknown here: a middleware that needs its errors seen logs them itself). A
+/// `reqwest` error
+/// whose causes include another `reqwest` error with a URL, such as a redirect to a URL the client refuses, keeps its
+/// causes only as messages without their URLs.
+pub fn error_without_url(error: reqwest_middleware::Error) -> anyhow::Error {
+    match error {
+        reqwest_middleware::Error::Reqwest(error) => reqwest_error_without_url(error),
+        reqwest_middleware::Error::Middleware(error) => middleware_error_without_url(error),
+    }
+}
+
+fn middleware_error_without_url(error: anyhow::Error) -> anyhow::Error {
+    let error = match error.downcast::<reqwest_retry::RetryError>() {
+        Ok(reqwest_retry::RetryError::Error(error)) => return error_without_url(error),
+        Ok(reqwest_retry::RetryError::WithRetries { retries, err }) => {
+            return error_without_url(err).context(format!("Request failed after {retries} retries"));
+        }
+        Err(error) => error,
+    };
+    let error = match error.downcast::<reqwest_middleware::Error>() {
+        Ok(error) => return error_without_url(error),
+        Err(error) => error,
+    };
+    let error = match error.downcast::<reqwest::Error>() {
+        Ok(error) => return reqwest_error_without_url(error),
+        Err(error) => error,
+    };
+    match error.downcast::<NotPublic>() {
+        Ok(error) => anyhow::Error::new(error),
+        Err(_) => anyhow!("a middleware of the HTTP client refused the request"),
+    }
+}
+
+/// `error` without its URL. `reqwest::Error::without_url` drops the URL of the error itself, not that of a cause: the
+/// redirect error of an HTTPS-only client names the refused target in a `reqwest` error among its causes. Then the
+/// causes, which cannot be stripped in place, are kept as messages, each without the URL it names; otherwise `error` is
+/// kept as it is, so that a caller can still find the `reqwest` error among the causes.
+fn reqwest_error_without_url(error: reqwest::Error) -> anyhow::Error {
+    let error = error.without_url();
+    let causes = || std::iter::successors(std::error::Error::source(&error), |cause| cause.source());
+    if !causes().any(|cause| {
+        cause
+            .downcast_ref::<reqwest::Error>()
+            .is_some_and(|cause| cause.url().is_some())
+    }) {
+        return anyhow::Error::new(error);
+    }
+    let messages: Vec<String> = std::iter::once(error.to_string())
+        .chain(causes().map(message_without_url))
+        .collect();
+    let mut messages = messages.into_iter().rev();
+    let innermost = anyhow!(messages.next().unwrap_or_default());
+    messages.fold(innermost, |error, message| error.context(message))
+}
+
+/// The message of `cause`, without the URL a `reqwest` error appends to it.
+fn message_without_url(cause: &(dyn std::error::Error + 'static)) -> String {
+    let message = cause.to_string();
+    match cause.downcast_ref::<reqwest::Error>().and_then(reqwest::Error::url) {
+        Some(url) => message.replace(&format!(" for url ({url})"), ""),
+        None => message,
     }
 }
 
@@ -107,7 +186,8 @@ pub async fn read_body(mut response: reqwest::Response) -> anyhow::Result<Vec<u8
         return Err(too_large());
     }
     let mut body = Vec::new();
-    while let Some(chunk) = response.chunk().await? {
+    // An error reading the body names the URL; it is left out, as in `error_without_url`.
+    while let Some(chunk) = response.chunk().await.map_err(reqwest::Error::without_url)? {
         if body.len() + chunk.len() > MAX_RESPONSE_BODY {
             return Err(too_large());
         }
@@ -201,6 +281,144 @@ mod tests {
 
         let error = error_chain(http_client().get("https://localhost:9/").send().await);
         assert!(error.contains("resolves to no public address"), "{error}");
+    }
+
+    /// A URL whose path and query stand for the secret a `request_uri` or `credential_offer_uri` carries.
+    const SECRET: &str = "s3cr3t-request-handle";
+
+    /// Asserts that `error`, with its causes, names nothing of its URL but the host.
+    #[track_caller]
+    fn assert_without_url(error: anyhow::Error) -> String {
+        let error = format!("{error:#}");
+        for part in [SECRET, "token=", "/request/", "for url"] {
+            assert!(!error.contains(part), "{part:?} in {error}");
+        }
+        error
+    }
+
+    fn with_retries(client: reqwest::Client) -> reqwest_middleware::ClientWithMiddleware {
+        let policy = reqwest_retry::policies::ExponentialBackoff::builder()
+            .retry_bounds(std::time::Duration::from_millis(1), std::time::Duration::from_millis(2))
+            .build_with_max_retries(2);
+        reqwest_middleware::ClientBuilder::new(client)
+            .with(PublicHosts)
+            .with(reqwest_retry::RetryTransientMiddleware::new_with_policy(policy))
+            .build()
+    }
+
+    #[tokio::test]
+    async fn errors_without_url_name_nothing_of_it_but_the_host() {
+        let client = with_retries(http_client());
+
+        // A builder error: the default client speaks HTTPS only.
+        let url = format!("http://verifier.example/request/{SECRET}?token={SECRET}");
+        let error = assert_without_url(send_without_url(client.get(&url)).await.unwrap_err());
+        assert!(error.contains("URL scheme is not allowed"), "{error}");
+
+        // An address `PublicHosts` refuses, after the retry middleware.
+        let url = format!("https://127.0.0.1/request/{SECRET}?token={SECRET}");
+        let error = assert_without_url(send_without_url(client.get(&url)).await.unwrap_err());
+        assert!(error.contains("`127.0.0.1` is not a public address"), "{error}");
+
+        // A host the resolver finds no public address for.
+        let url = format!("https://localhost:9/request/{SECRET}?token={SECRET}");
+        let error = assert_without_url(send_without_url(client.get(&url)).await.unwrap_err());
+        assert!(error.contains("resolves to no public address"), "{error}");
+    }
+
+    #[tokio::test]
+    async fn a_refused_connection_is_retried_and_named_without_its_url() {
+        // A port nothing listens on: a transient error, retried, then reported by the retry middleware.
+        let port = TcpListener::bind("127.0.0.1:0").unwrap().local_addr().unwrap().port();
+        // A plain client, for plain HTTP to a loopback address; `http_client()` installs the TLS provider it needs.
+        let _ = http_client();
+        let client = reqwest_middleware::ClientBuilder::new(reqwest::Client::new())
+            .with(reqwest_retry::RetryTransientMiddleware::new_with_policy(
+                reqwest_retry::policies::ExponentialBackoff::builder()
+                    .retry_bounds(std::time::Duration::from_millis(1), std::time::Duration::from_millis(2))
+                    .build_with_max_retries(2),
+            ))
+            .build();
+        let url = format!("http://127.0.0.1:{port}/request/{SECRET}?token={SECRET}");
+
+        let unredacted = format!("{:#}", anyhow::Error::from(client.get(&url).send().await.unwrap_err()));
+        assert!(
+            unredacted.contains(SECRET),
+            "the error names the URL without `error_without_url`: {unredacted}"
+        );
+
+        let error = assert_without_url(send_without_url(client.get(&url)).await.unwrap_err());
+        assert!(error.contains("after 2 retries"), "{error}");
+        assert!(!error.contains(&port.to_string()), "{error}");
+    }
+
+    #[tokio::test]
+    async fn a_redirect_error_names_neither_its_url_nor_the_url_it_was_refused() {
+        // The error an HTTPS-only client gives for a redirect to `http`: a redirect error, caused by the `reqwest` error
+        // that names the refused target. Without a server speaking TLS, a redirect policy hands that cause in.
+        let _ = http_client();
+        let refused = reqwest::Client::builder()
+            .https_only(true)
+            .build()
+            .unwrap()
+            .get(format!("http://verifier.example/request/{SECRET}?token={SECRET}"))
+            .send()
+            .await
+            .unwrap_err();
+        assert!(refused.url().is_some());
+        let refused = std::sync::Mutex::new(Some(refused));
+        let policy = reqwest::redirect::Policy::custom(move |attempt| match refused.lock().unwrap().take() {
+            Some(refused) => attempt.error(refused),
+            None => attempt.stop(),
+        });
+        let server = MockServer::start().await;
+        Mock::given(method("GET"))
+            .respond_with(ResponseTemplate::new(302).insert_header("Location", "/elsewhere"))
+            .mount(&server)
+            .await;
+        let client =
+            reqwest_middleware::ClientBuilder::new(reqwest::Client::builder().redirect(policy).build().unwrap())
+                .build();
+        let url = format!("{}/request/{SECRET}?token={SECRET}", server.uri());
+
+        let error = send_without_url(client.get(&url)).await.unwrap_err();
+
+        assert!(format!("{error:?}").contains("error following redirect"), "{error:?}");
+        for formatted in [format!("{error:?}"), format!("{error:#}")] {
+            for part in [SECRET, "token=", "/request/", "for url", "verifier.example"] {
+                assert!(!formatted.contains(part), "{part:?} in {formatted}");
+            }
+        }
+        assert_without_url(error);
+    }
+
+    #[tokio::test]
+    async fn an_error_of_another_middleware_is_replaced() {
+        struct Refusing;
+        #[async_trait::async_trait]
+        impl Middleware for Refusing {
+            async fn handle(
+                &self,
+                request: reqwest::Request,
+                _: &mut http::Extensions,
+                _: Next<'_>,
+            ) -> reqwest_middleware::Result<reqwest::Response> {
+                Err(reqwest_middleware::Error::Middleware(anyhow!(
+                    "refused {}",
+                    request.url()
+                )))
+            }
+        }
+        let client = reqwest_middleware::ClientBuilder::new(http_client())
+            .with(Refusing)
+            .build();
+        let url = format!("https://verifier.example/request/{SECRET}?token={SECRET}");
+
+        let error = assert_without_url(send_without_url(client.get(&url)).await.unwrap_err());
+        assert!(
+            error.contains("a middleware of the HTTP client refused the request"),
+            "{error}"
+        );
     }
 
     async fn body_of(len: usize) -> anyhow::Result<Vec<u8>> {
