@@ -529,7 +529,12 @@ async fn a_credential_and_its_presentation_are_signed_with_ml_dsa_and_verified()
         };
         let validate = async |response: AuthorizationResponse<OID4VP>| {
             VpTokenValidator::new(Keys::of(&[&issuer, &holder]), Valid)
-                .validate_vp_token(&dcql_query, &response.extension.vp_token, &client_id.to_string(), NONCE)
+                .validate_vp_token(
+                    &dcql_query,
+                    response.extension.vp_token().unwrap(),
+                    &client_id.to_string(),
+                    NONCE,
+                )
                 .await
         };
 

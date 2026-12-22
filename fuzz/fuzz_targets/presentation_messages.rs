@@ -10,6 +10,7 @@ use libfuzzer_sys::fuzz_target;
 use oid4vc_core::client_metadata::ClientMetadataResource;
 use oid4vp::VpToken;
 use oid4vp::authorization_request::{AuthorizationRequestParameters, ClientMetadataParameters};
+use oid4vp::encryption::ResponseEncryption;
 use oid4vp::oid4vp::AuthorizationResponseParameters;
 use oid4vp::token::vp_token_validator::DecodedVpToken;
 use serde::Serialize;
@@ -46,6 +47,9 @@ fn metadata_round_trip<T: Serialize + DeserializeOwned + PartialEq + Debug>(data
 fuzz_target!(|data: &[u8]| {
     if let Some(parameters) = round_trip::<AuthorizationRequestParameters>(data) {
         let _ = parameters.dcql_query.validate_all();
+        if let ClientMetadataResource::ClientMetadata { extension, .. } = &parameters.client_metadata {
+            let _ = ResponseEncryption::from_client_metadata(extension);
+        }
     }
     round_trip::<ClientMetadataParameters>(data);
     round_trip::<ClientMetadataResource<ClientMetadataParameters>>(data);
@@ -60,7 +64,11 @@ fuzz_target!(|data: &[u8]| {
         }
     }
     round_trip::<DecodedVpToken>(data);
-    round_trip::<AuthorizationResponseParameters>(data);
+    if let Some(AuthorizationResponseParameters::Encrypted(response)) =
+        round_trip::<AuthorizationResponseParameters>(data)
+    {
+        let _ = response.kid();
+    }
 
     if let Some(parameters) = round_trip::<SiopRequestParameters>(data) {
         let _ = parameters.is_cross_device_request();
