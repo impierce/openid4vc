@@ -550,11 +550,18 @@ where
     Ok(serde_json::from_value(Value::Object(claims))?)
 }
 
-/// `json` as a JSON object in which no object, at any depth, has a member name twice. A parser that keeps the last of
-/// two members and one that keeps the first read different things from the same signed bytes.
+/// `json` as a JSON object in which no object, at any depth, has a member name twice.
 fn json_object(json: &[u8]) -> serde_json::Result<Map<String, Value>> {
-    serde_json::from_slice::<WithoutDuplicateMembers>(json)?;
+    ensure_no_duplicate_members(json)?;
     serde_json::from_slice(json)
+}
+
+/// Refuses `json` when an object in it, at any depth, has a member name twice, or when it is not JSON. A parser that
+/// keeps the last of two members and one that keeps the first read different things from the same signed bytes (RFC
+/// 7515, Section 4 and RFC 7519, Section 4: the names are unique). The functions of this module that read a header or
+/// verify a JWT do so themselves; this is for a caller that reads a payload otherwise.
+pub fn ensure_no_duplicate_members(json: &[u8]) -> serde_json::Result<()> {
+    serde_json::from_slice::<WithoutDuplicateMembers>(json).map(|_| ())
 }
 
 /// Reads any JSON value and keeps nothing of it; an object with a member name twice is an error.

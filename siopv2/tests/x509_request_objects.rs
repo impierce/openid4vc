@@ -100,11 +100,13 @@ impl Key {
 
 /// A compact JWS of `header` and `claims`, signed with `sign`.
 fn jws_with(header: &Value, claims: &Value, sign: impl FnOnce(&[u8]) -> Vec<u8>) -> String {
-    let signing_input = format!(
-        "{}.{}",
-        URL_SAFE_NO_PAD.encode(serde_json::to_vec(header).unwrap()),
-        URL_SAFE_NO_PAD.encode(serde_json::to_vec(claims).unwrap())
-    );
+    jws_of_text(&header.to_string(), &claims.to_string(), sign)
+}
+
+/// A compact JWS of `header` and `claims` as they are written, which a [`Value`] cannot hold when a member name is in
+/// it twice.
+fn jws_of_text(header: &str, claims: &str, sign: impl FnOnce(&[u8]) -> Vec<u8>) -> String {
+    let signing_input = format!("{}.{}", URL_SAFE_NO_PAD.encode(header), URL_SAFE_NO_PAD.encode(claims));
     let signature = sign(signing_input.as_bytes());
     format!("{signing_input}.{}", URL_SAFE_NO_PAD.encode(signature))
 }
@@ -863,6 +865,75 @@ fn a_critical_header_is_refused() {
     header["crit"] = json!(["x5c"]);
     let request_object = jws(&header, &claims(CLIENT_ID, RESPONSE_URI), &Key::of("leaf"));
     assert_refused(CLIENT_ID, &request_object, "not a JWS this Wallet verifies");
+}
+
+#[test]
+fn a_critical_header_that_is_null_is_refused() {
+    let mut header = header("ES256", &["leaf", "intermediate"]);
+    header["crit"] = Value::Null;
+    let request_object = jws(&header, &claims(CLIENT_ID, RESPONSE_URI), &Key::of("leaf"));
+    assert_refused(CLIENT_ID, &request_object, "`crit`");
+}
+
+/// The JSON object `object` with `members` written after its own, whatever names it has already.
+fn with_members(object: &Value, members: &str) -> String {
+    let object = object.to_string();
+    format!("{},{members}}}", object.strip_suffix('}').unwrap())
+}
+
+/// Request Objects signed with the key of the leaf that have a member name twice, and that name.
+fn with_a_member_name_twice() -> Vec<(String, &'static str)> {
+    let header = header("ES256", &["leaf", "intermediate"]);
+    let claims = claims(CLIENT_ID, RESPONSE_URI);
+    let other_chain = format!(r#""x5c":{}"#, x5c(&["leaf", "intermediate"]));
+    let payloads = [
+        (r#""nonce":"another""#, "nonce"),
+        (r#""nonce":"n-0S6_WzA2Mj""#, "nonce"),
+        (r#""client_id":"x509_san_dns:verifier.example""#, "client_id"),
+        (r#""response_uri":"https://verifier.example/another""#, "response_uri"),
+        (r#""response_mode":"direct_post.jwt""#, "response_mode"),
+        (r#""dcql_query":{"credentials":[]}"#, "dcql_query"),
+        (r#""state":"another""#, "state"),
+        (r#""exp":1,"exp":9999999999"#, "exp"),
+        (r#""transaction_data":[{"type":"a","type":"b"}]"#, "type"),
+    ];
+    let headers = [
+        (r#""typ":"oauth-authz-req+jwt""#, "typ"),
+        (r#""alg":"ES256""#, "alg"),
+        (other_chain.as_str(), "x5c"),
+        (r#""extension":{"a":1,"a":2}"#, "a"),
+    ];
+    let sign = |header: &str, claims: &str| jws_of_text(header, claims, |message| Key::of("leaf").sign(message));
+    let in_payload = payloads.map(|(members, name)| (sign(&header.to_string(), &with_members(&claims, members)), name));
+    let in_header = headers.map(|(members, name)| (sign(&with_members(&header, members), &claims.to_string()), name));
+    in_payload.into_iter().chain(in_header).collect()
+}
+
+#[test]
+fn a_member_name_twice_in_the_header_or_the_payload_is_refused() {
+    // RFC 7515, Section 4 and RFC 7519, Section 4: the names are unique.
+    let accepted: Vec<_> = with_a_member_name_twice()
+        .into_iter()
+        .filter_map(|(request_object, name)| match verify(CLIENT_ID, &request_object) {
+            Ok(_) => Some(format!("`{name}`: accepted")),
+            Err(error) => {
+                let error = format!("{error:#}");
+                (!error.contains(&format!("duplicate member `{name}`"))).then(|| format!("`{name}`: {error}"))
+            }
+        })
+        .collect();
+    assert!(accepted.is_empty(), "{accepted:#?}");
+}
+
+#[tokio::test]
+async fn the_provider_refuses_a_member_name_twice() {
+    for (request_object, name) in with_a_member_name_twice() {
+        let result = provider()
+            .validate_request_with_x509(by_value(CLIENT_ID, &request_object), &trust())
+            .await;
+        let error = format!("{:#}", result.expect_err(name));
+        assert!(error.contains(&format!("duplicate member `{name}`")), "{error}");
+    }
 }
 
 #[test]

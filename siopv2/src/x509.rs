@@ -17,7 +17,7 @@ use base64::{Engine as _, engine::general_purpose::STANDARD};
 use identity_kit::jose::CompactJws;
 use oid4vc_core::{
     authorization_request::{AuthorizationRequest, Object},
-    jwt::{JwsAlgorithm, JwsVerifier},
+    jwt::{JwsAlgorithm, JwsVerifier, ensure_no_critical_extension, ensure_no_duplicate_members},
 };
 
 pub use identity_kit::resolver::{X509Certificate, X509Error, X509Resolver};
@@ -122,7 +122,8 @@ pub fn has_x509_prefix(client_id: &str) -> bool {
 /// 1. `client_id` has the `x509_san_dns` prefix followed by a DNS name, or the `x509_hash` prefix followed by a
 ///    base64url-encoded SHA-256 hash.
 /// 2. Its `typ` is `oauth-authz-req+jwt` (OpenID4VP 1.0, Section 5), it has no `crit` header and it is signed with
-///    one of `accepted_algorithms`, an asymmetric algorithm (no `none`, no `HS256`).
+///    one of `accepted_algorithms`, an asymmetric algorithm (no `none`, no `HS256`). No object in its header or its
+///    payload, at any depth, has a member name twice (RFC 7515, Section 4; RFC 7519, Section 4).
 /// 3. Its `x5c` header is an array of one to [`X509Resolver::MAX_CHAIN_LENGTH`] base64-encoded (not base64url)
 ///    certificates (RFC 7515, Section 4.1.6), each at most [`MAX_CERTIFICATE_LENGTH`] bytes. A `kid`, `jwk`, `jku` or
 ///    `x5u` header is not looked at: the key is the leaf's, never one a `kid` names.
@@ -164,6 +165,8 @@ pub fn verify_request_object(
         "A Request Object signed with {algorithm} is not accepted here."
     );
     let chain = x5c_chain(jws.header())?;
+    // Looked at as it was sent: a `JwsHeader` no longer tells a member name twice, or `"crit": null`.
+    ensure_no_critical_extension(request_object).context("The header of the Request Object is refused")?;
     let certificate =
         X509Certificate::from_der(&chain[0]).context("The leaf certificate of the Request Object is invalid")?;
     let identifier = expected.bind(&certificate)?;
@@ -174,6 +177,7 @@ pub fn verify_request_object(
     jws.verify(verifier, &key)
         .context("The Request Object is not signed with the key of its leaf certificate")?;
 
+    ensure_no_duplicate_members(jws.payload()).context("The payload of the Request Object is malformed")?;
     // The claims are left out of the error: they are the verifier's request.
     let mut request: AuthorizationRequest<Object> = jws
         .claims()
