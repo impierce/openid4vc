@@ -17,6 +17,7 @@ pub use identity_kit::jose::{EcdhKey, JweDecrypter, JweEncryption, JweError};
 use oid4vc_core::authorization_response::AuthorizationResponse;
 use oid4vc_core::jwt::Jwk;
 use serde::{Deserialize, Serialize};
+use std::collections::HashSet;
 
 /// The Response Mode of an encrypted response sent to the `response_uri` (OpenID4VP 1.0, Section 8.3.1).
 pub const DIRECT_POST_JWT: &str = "direct_post.jwt";
@@ -117,16 +118,24 @@ impl ResponseEncryption {
 }
 
 /// Whether the Wallet can encrypt to `key`. "The `alg` parameter MUST be present in the JWKs" (Section 8.3), so a key
-/// without one is passed over.
+/// without one is passed over. So is every key that [`CompactJwe::encrypt`] would refuse: chosen, it would leave the
+/// Wallet without a response where a later key gives one.
 fn is_encryption_key(key: &Jwk) -> bool {
     key.alg() == Some(JweAlgorithm::EcdhEs.name())
         && key.kty() == "EC"
         && key.crv() == Some("P-256")
         && key.key_use().is_none_or(|key_use| key_use == "enc")
-        && key
-            .key_ops()
-            .is_none_or(|key_ops| !key_ops.iter().any(|key_op| key_op == "sign" || key_op == "verify"))
+        && key.key_ops().is_none_or(allows_encryption)
         && !key.is_private()
+        && key.p256_public_bytes().is_ok()
+}
+
+/// Whether `key_ops` are those of a key to encrypt to: no signature operation, and none twice (RFC 7517, Section 4.3).
+fn allows_encryption(key_ops: &[String]) -> bool {
+    let mut seen = HashSet::new();
+    key_ops
+        .iter()
+        .all(|key_op| key_op != "sign" && key_op != "verify" && seen.insert(key_op))
 }
 
 /// The parameters of an encrypted response as they are sent: the JWE in `response`.
@@ -314,11 +323,13 @@ mod tests {
             }
             ResponseEncryption::from_client_metadata(&metadata(request))
         };
-        let changes: [Change; 5] = [
+        let changes: [Change; 7] = [
             |key| drop(key.remove("alg")),
             |key| drop(key.insert("alg".to_string(), json!("ECDH-ES+A256KW"))),
             |key| drop(key.insert("use".to_string(), json!("sig"))),
             |key| drop(key.insert("key_ops".to_string(), json!(["verify"]))),
+            |key| drop(key.insert("key_ops".to_string(), json!(["deriveKey", "deriveKey"]))),
+            |key| drop(key.insert("y".to_string(), key["x"].clone())),
             |key| drop(key.insert("d".to_string(), value(PRIVATE_KEY)["d"].clone())),
         ];
         for change in changes {
@@ -328,6 +339,26 @@ mod tests {
             ));
             assert_eq!(with_first_key(change, true).unwrap().key().kid(), Some("second"));
         }
+    }
+
+    /// A [`JwkSet`](oid4vc_core::jwt::JwkSet) that is read leaves out a point that is not on the curve; one that is
+    /// built in code does not.
+    #[test]
+    fn a_key_that_is_not_on_the_curve_is_passed_over_in_a_set_built_in_code() {
+        let mut metadata = metadata(request());
+        let mut key = value(REQUEST)["client_metadata"]["jwks"]["keys"][0].clone();
+        key["y"] = key["x"].clone();
+        let keys = &mut metadata.jwks.as_mut().unwrap().keys;
+        keys.insert(0, serde_json::from_value(key).unwrap());
+        assert_eq!(
+            ResponseEncryption::from_client_metadata(&metadata).unwrap().key().kid(),
+            Some("ac")
+        );
+        metadata.jwks.as_mut().unwrap().keys.truncate(1);
+        assert!(matches!(
+            ResponseEncryption::from_client_metadata(&metadata),
+            Err(ResponseEncryptionError::NoSupportedKey)
+        ));
     }
 
     #[test]
