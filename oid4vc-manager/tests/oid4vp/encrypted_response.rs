@@ -87,10 +87,10 @@ async fn a_verifier_receives_and_decrypts_the_response_it_asked_for() {
 
     let requests = server.received_requests().await.unwrap();
     let body = std::str::from_utf8(&requests[0].body).unwrap();
-    assert!(body.starts_with("response="), "{body}");
-    for plain in ["vp_token", "state", "secret"] {
-        assert!(!body.contains(plain), "{plain} in {body}");
-    }
+    let names: Vec<_> = url::form_urlencoded::parse(body.as_bytes())
+        .map(|(name, _)| name.into_owned())
+        .collect();
+    assert_eq!(names, ["response"], "{body}");
 
     let received: AuthorizationResponse<OID4VP> = from_form_urlencoded_string(body).unwrap();
     let AuthorizationResponseParameters::Encrypted(encrypted) = received.extension else {

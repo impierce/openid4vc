@@ -59,8 +59,8 @@ pub struct ResponseEncryption {
 
 impl ResponseEncryption {
     /// Chooses from what the Verifier lists in its client metadata: the first key of `jwks` the Wallet can encrypt to,
-    /// and `A256GCM` when `encrypted_response_enc_values_supported` has it, `A128GCM` otherwise. That is also the
-    /// default for a Verifier that lists none.
+    /// and `A256GCM` when `encrypted_response_enc_values_supported` has it, or else `A128GCM`. A Verifier that sends no
+    /// such list gets the default, `A128GCM`; a list with neither is an error.
     ///
     /// An error means that the Wallet cannot respond to a request with an encrypted response mode, which it can find
     /// out before it asks the user.
