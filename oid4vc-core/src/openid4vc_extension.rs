@@ -66,6 +66,20 @@ pub trait Extension: Serialize + PartialEq + Sized + std::fmt::Debug + Clone + S
         Err(anyhow::anyhow!("Not implemented."))
     }
 
+    /// Protects a built response as the request asks for, such as by encrypting it, before it is given to the caller to
+    /// send. Returns it unchanged unless the extension overwrites this. An error means that the response cannot be
+    /// protected so, and must not be sent.
+    ///
+    /// `client` is the HTTP client of the caller (the `Provider`), with its retries and checks, for fetching
+    /// `client_metadata_uri`.
+    fn protect_authorization_response(
+        _client: &reqwest_middleware::ClientWithMiddleware,
+        _extension_parameters: &<Self::RequestHandle as RequestHandle>::Parameters,
+        authorization_response: AuthorizationResponse<Self>,
+    ) -> impl Future<Output = anyhow::Result<AuthorizationResponse<Self>>> {
+        async { Ok(authorization_response) }
+    }
+
     /// Verifies the tokens of `authorization_response` with `validator`. `accepted_algorithms` are the algorithms the
     /// relying party accepts a token to be signed with; a token signed with another is refused.
     fn decode_authorization_response(

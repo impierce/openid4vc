@@ -136,6 +136,7 @@ pub trait Extension: Serialize + ... {
     async fn get_relying_party_supported_algorithms(request_parameters) -> Result<Vec<JwsAlgorithm>>;
     async fn get_relying_party_supported_syntax_types(request_parameters) -> Result<Vec<SubjectSyntaxType>>;
     fn build_authorization_response(jwts, user_input, redirect_uri, state) -> Result<AuthorizationResponse<Self>>;
+    async fn protect_authorization_response(client, request_parameters, response) -> Result<AuthorizationResponse<Self>>;
     async fn decode_authorization_response(validator, response, accepted_algorithms) -> Result<ResponseItem>;
 }
 pub trait OpenID4VC {}          // marker: an Extension that is a real protocol (SIOPv2, OID4VP)
@@ -297,6 +298,16 @@ OID4VP 1.0 with DCQL. Presentation Exchange is gone, as in the specification.
 - **Verifier metadata**: `ClientMetadataParameters` with `vp_formats_supported` per format
   (`jwt_vc_json`, `jwt_vp_json`, `dc+sd-jwt`, `vc+sd-jwt`, `ldp_vc`, `di_vp`, `mso_mdoc`),
   `jwks` and `encrypted_response_enc_values_supported`.
+- **Encrypted responses** (`encryption.rs`): for the response mode `direct_post.jwt`, the extension
+  encrypts the response in `protect_authorization_response`, with identity-kit's `CompactJwe`:
+  `ECDH-ES` to the first P-256 key of the verifier's `jwks` that has that `alg`, and `A256GCM` when
+  the verifier lists it, `A128GCM` otherwise. `AuthorizationResponseParameters` is then the
+  `Encrypted` variant, which serializes to the `response` parameter alone, so a caller that posts the
+  response itself sends it encrypted too. There is no fallback: a request the wallet cannot encrypt
+  for, or whose response mode is another that ends in `.jwt`, gives a `ResponseEncryptionError` and
+  no response. A verifier decrypts with `EncryptedResponse::decrypt` and an `EcdhKey`, or a
+  `JweDecrypter` of its own, which it finds by the `kid` of the JWE: `state` is encrypted. Keeping
+  the key between request and response is the verifier's.
 - **DCQL** (`dcql/`): `DcqlQuery` → `CredentialQuery` (`id`, `format`, `multiple`, `meta`,
   `trusted_authorities`, `require_cryptographic_holder_binding`, `claims`, `claim_sets`) and
   `CredentialSetQuery`. `meta` is an untagged enum over the W3C (`type_values`), SD-JWT VC
@@ -416,7 +427,7 @@ Named so that work on them is deliberate, not accidental:
   `ldp_vc` and `mso_mdoc` return `UnsupportedFormat`. `trusted_authorities` are parsed but not
   verified: presentations for a query with them are rejected unless the verifier opts into
   `TrustedAuthoritiesPolicy::Ignore` (issue #191).
-- **Response modes**: `direct_post` only; no JARM (`direct_post.jwt`), no encrypted responses, no
+- **Response modes**: `direct_post` and `direct_post.jwt` only; no signed responses (JARM), no
   Digital Credentials API transport.
 - **SIOPv2**: the JWK thumbprint subject syntax type is parsed but no `Subject` produces it
   (issue #8); `client_metadata_uri` is not resolved for syntax types (TODO); draft 13 is old.

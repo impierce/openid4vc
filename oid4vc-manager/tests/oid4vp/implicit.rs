@@ -198,7 +198,7 @@ async fn test_implicit_flow() {
     VpTokenValidator::new(Resolver::builder().with(DidKey::default()).build(), Valid)
         .validate_vp_token(
             &DCQL_QUERY,
-            &authorization_response.extension.vp_token,
+            authorization_response.extension.vp_token().unwrap(),
             &relying_party_did_with_prefix.to_string(),
             nonce,
         )

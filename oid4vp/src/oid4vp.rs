@@ -1,4 +1,7 @@
-use crate::authorization_request::{AuthorizationRequestBuilder, AuthorizationRequestParameters};
+use crate::authorization_request::{
+    AuthorizationRequestBuilder, AuthorizationRequestParameters, ClientMetadataParameters,
+};
+use crate::encryption::{DIRECT_POST_JWT, EncryptedResponse, ResponseEncryption, ResponseEncryptionError};
 use crate::token::vp_token::VpToken;
 use crate::token::vp_token_validator::DecodedVpToken;
 use anyhow::anyhow;
@@ -12,9 +15,25 @@ use serde::{Deserialize, Serialize};
 use std::str::FromStr;
 use std::sync::Arc;
 
+/// The parameters of an Authorization Response (OpenID4VP 1.0, Section 8.1), or the JWE that holds them (Section 8.3).
+///
+/// A Verifier that asked for an encrypted response refuses [`Self::VpToken`]: it was not sent as the request asked.
 #[derive(Serialize, Deserialize, Debug, PartialEq, Clone)]
-pub struct AuthorizationResponseParameters {
-    pub vp_token: VpToken,
+#[serde(untagged)]
+pub enum AuthorizationResponseParameters {
+    // First, so that a response with both parameters is not read as one that is not encrypted.
+    Encrypted(EncryptedResponse),
+    VpToken { vp_token: VpToken },
+}
+
+impl AuthorizationResponseParameters {
+    /// The VP Token, or `None` for a response that is still encrypted ([`EncryptedResponse::decrypt`]).
+    pub fn vp_token(&self) -> Option<&VpToken> {
+        match self {
+            Self::VpToken { vp_token } => Some(vp_token),
+            Self::Encrypted(_) => None,
+        }
+    }
 }
 
 /// This is the [`RequestHandle`] for the [`OID4VP`] extension.
@@ -59,22 +78,12 @@ impl Extension for OID4VP {
         client: &reqwest_middleware::ClientWithMiddleware,
         authorization_request: &<Self::RequestHandle as RequestHandle>::Parameters,
     ) -> anyhow::Result<Vec<JwsAlgorithm>> {
-        let client_metadata = match &authorization_request.client_metadata {
-            // Fetch the client metadata from the given URI.
-            ClientMetadataResource::ClientMetadataUri(client_metadata_uri) => {
-                let metadata: serde_json::Value =
-                    oid4vc_core::read_json(oid4vc_core::send_without_url(client.get(client_metadata_uri)).await?)
-                        .await?;
-                ClientMetadataResource::from_metadata(metadata)?
-            }
-            client_metadata => client_metadata.clone(),
-        };
+        let client_metadata = resolve_client_metadata(client, authorization_request).await?;
 
         // TODO: in this current solution we assume that if there is a`ClaimFormatDesignation::JwtVcJson` `alg` present
         // in the client_metadata that this same `alg` will apply for the signing of all the credentials and the VP as
         // well as the Proof of Possession.
         match client_metadata {
-            // Fetch the client metadata from the given URI.
             // TODO: Add LDP VC
             ClientMetadataResource::ClientMetadata { extension, .. } => extension
                 .vp_formats_supported
@@ -104,15 +113,7 @@ impl Extension for OID4VP {
         client: &reqwest_middleware::ClientWithMiddleware,
         authorization_request: &<Self::RequestHandle as RequestHandle>::Parameters,
     ) -> anyhow::Result<Vec<SubjectSyntaxType>> {
-        let client_metadata = match &authorization_request.client_metadata {
-            ClientMetadataResource::ClientMetadataUri(client_metadata_uri) => {
-                let metadata: serde_json::Value =
-                    oid4vc_core::read_json(oid4vc_core::send_without_url(client.get(client_metadata_uri)).await?)
-                        .await?;
-                ClientMetadataResource::from_metadata(metadata)?
-            }
-            client_metadata => client_metadata.clone(),
-        };
+        let client_metadata = resolve_client_metadata(client, authorization_request).await?;
 
         match client_metadata {
             ClientMetadataResource::ClientMetadataUri(_) => {
@@ -151,8 +152,46 @@ impl Extension for OID4VP {
         Ok(AuthorizationResponse {
             redirect_uri,
             state,
-            extension: AuthorizationResponseParameters { vp_token: user_input },
+            extension: AuthorizationResponseParameters::VpToken { vp_token: user_input },
         })
+    }
+
+    /// Encrypts the response for the Response Mode `direct_post.jwt`, to a key of the client metadata. A request for
+    /// another response mode that sends a JWT is refused: its response would go out without the protection asked for.
+    async fn protect_authorization_response(
+        client: &reqwest_middleware::ClientWithMiddleware,
+        extension_parameters: &<Self::RequestHandle as RequestHandle>::Parameters,
+        authorization_response: AuthorizationResponse<Self>,
+    ) -> anyhow::Result<AuthorizationResponse<Self>> {
+        match extension_parameters.response_mode.as_str() {
+            DIRECT_POST_JWT => {
+                let ClientMetadataResource::ClientMetadata { extension, .. } =
+                    resolve_client_metadata(client, extension_parameters).await?
+                else {
+                    anyhow::bail!("The client metadata at `client_metadata_uri` is itself a `client_metadata_uri`")
+                };
+                Ok(ResponseEncryption::from_client_metadata(&extension)?.encrypt(authorization_response)?)
+            }
+            response_mode if response_mode == "jwt" || response_mode.ends_with(".jwt") => {
+                Err(ResponseEncryptionError::UnsupportedResponseMode(response_mode.to_string()).into())
+            }
+            _ => Ok(authorization_response),
+        }
+    }
+}
+
+/// The client metadata of the request, fetched when it is given as a `client_metadata_uri`.
+async fn resolve_client_metadata(
+    client: &reqwest_middleware::ClientWithMiddleware,
+    authorization_request: &AuthorizationRequestParameters,
+) -> anyhow::Result<ClientMetadataResource<ClientMetadataParameters>> {
+    match &authorization_request.client_metadata {
+        ClientMetadataResource::ClientMetadataUri(client_metadata_uri) => {
+            let metadata: serde_json::Value =
+                oid4vc_core::read_json(oid4vc_core::send_without_url(client.get(client_metadata_uri)).await?).await?;
+            Ok(ClientMetadataResource::from_metadata(metadata)?)
+        }
+        client_metadata => Ok(client_metadata.clone()),
     }
 }
 

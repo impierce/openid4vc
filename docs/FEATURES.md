@@ -138,7 +138,8 @@ Specification versions tracked: [OID4VCI 1.0][oid4vci] (final, 16 September 2025
 | ---------------------------------------------------------------------------------------- | :----: | ------------- | ---------------------------------------- | ----- |
 | `VpToken` keyed by credential query id; builder validating the submission                |   ✅   |               | [OID4VP, Response: VP Token][oid4vp]                    |       |
 | `direct_post` response mode (sending in `Provider::send_response`)                       |   ✅   |               | [OID4VP, Response Mode `direct_post`][oid4vp]                    |       |
-| `direct_post.jwt` (JARM), encrypted responses                                            |   ⬜   |               | [OID4VP, Response Mode `direct_post.jwt`][oid4vp]                    |       |
+| `direct_post.jwt`, encrypted responses: `ECDH-ES` on P-256 with `A128GCM` or `A256GCM`, in `Provider::generate_response` for the Wallet and `EncryptedResponse::decrypt` for the Verifier |   ✅   |               | [OID4VP, Encrypted Responses][oid4vp]                    | [#270](https://github.com/impierce/openid4vc/issues/270) |
+| Signed responses (JARM)                                                                  |   ⬜   |               | [OID4VP, Response][oid4vp]                    |       |
 | Transaction data in the response                                                         |   ⬜   |               | [OID4VP, Transaction Data][oid4vp]                    |       |
 | Error responses                                                                          |   📋   |               | [OID4VP, Error Response][oid4vp]                    | [#78](https://github.com/impierce/openid4vc/issues/78) |
 | `VpTokenValidator`: `jwt_vc_json` presentations and credentials                          |   ✅   |               | [OID4VP, Credential Format Specific Parameters: W3C][oid4vp]            |       |

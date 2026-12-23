@@ -29,7 +29,8 @@ oid4vci.workspace = true
 anyhow = "1.0"
 futures = "0.3"
 getset.workspace = true
-identity-kit = { workspace = true, features = ["vc", "sd-jwt"] }
+# `jwe`: encrypted responses (`encryption`).
+identity-kit = { workspace = true, features = ["jwe", "sd-jwt", "vc"] }
 is_empty.workspace = true
 monostate.workspace = true
 nutype.workspace = true

@@ -339,6 +339,9 @@ impl Provider {
 
     /// Generates an [`AuthorizationResponse`] in response to an [`AuthorizationRequest`] and the user's claims. The [`AuthorizationResponse`]
     /// contains an [`crate::IdToken`], which is signed by the [`oid4vc_core::Subject`] of the [`Provider`].
+    ///
+    /// The response is protected as the request asks for ([`Extension::protect_authorization_response`]): for an
+    /// OpenID4VP request with the response mode `direct_post.jwt`, it is encrypted. It is an error when it cannot be.
     #[tracing::instrument(level = "debug", err, skip(self, authorization_request, input))]
     pub async fn generate_response<E: Extension>(
         &self,
@@ -366,7 +369,13 @@ impl Provider {
         )
         .await?;
 
-        E::build_authorization_response(jwts, input, redirect_uri, state)
+        let authorization_response = E::build_authorization_response(jwts, input, redirect_uri, state)?;
+        E::protect_authorization_response(
+            &self.client,
+            &authorization_request.body.extension,
+            authorization_response,
+        )
+        .await
     }
 
     #[tracing::instrument(level = "debug", err(Debug), skip(self, authorization_response))]

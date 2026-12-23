@@ -6,7 +6,7 @@ use monostate::MustBe;
 use nutype::nutype;
 use oid4vc_core::authorization_request::{Object, RedirectOrResponseUri};
 use oid4vc_core::builder_fn;
-use oid4vc_core::jwt::JwsAlgorithm;
+use oid4vc_core::jwt::{JwkSet, JwsAlgorithm};
 use oid4vc_core::utils::predicates::not_empty;
 use oid4vc_core::{
     RFC7519Claims, authorization_request::AuthorizationRequest, client_metadata::ClientMetadataResource, scope::Scope,
@@ -169,7 +169,7 @@ pub struct CredentialIds(Vec<String>);
 
 #[nutype(
     validate(predicate = not_empty),
-    derive(Debug, PartialEq, Clone, Serialize, Deserialize)
+    derive(Debug, PartialEq, Clone, Serialize, Deserialize, AsRef)
 )]
 pub struct EncryptedResponseEncValues(Vec<String>);
 
@@ -179,24 +179,14 @@ pub struct ClientMetadataParameters {
     /// Verifier supports.
     /// As described here: <https://openid.net/specs/openid-4-verifiable-presentations-1_0.html#name-additional-wallet-metadata->
     pub vp_formats_supported: VpFormatsSupported,
-    /// TODO: Implement encryption response support.
+    /// The content encryption algorithms (`enc`) the Verifier takes an encrypted response in, `A128GCM` when absent.
     #[serde(skip_serializing_if = "Option::is_none")]
     pub encrypted_response_enc_values_supported: Option<EncryptedResponseEncValues>,
-    /// TODO: Not yet implemented. Requires further implementation of a JWK library.
+    /// The Verifier's keys, such as the one an encrypted response is encrypted to ([`crate::encryption`]). They do not
+    /// authenticate the Verifier: they "MUST NOT be used to verify the signature of signed Authorization Requests"
+    /// (OpenID4VP 1.0, Section 5.1).
     #[serde(skip_serializing_if = "Option::is_none")]
-    pub jwks: Option<JsonWebKeySet>,
-}
-
-// TODO: Temporary placeholder structure until we add a proper JWK library
-#[derive(Serialize, Deserialize, Debug, PartialEq, Clone)]
-pub struct JsonWebKeySet {
-    pub keys: Vec<JsonWebKey>,
-}
-
-// TODO: Temporary placeholder structure until we add a proper JWK library.
-#[derive(Serialize, Deserialize, Debug, PartialEq, Clone)]
-pub struct JsonWebKey {
-    pub kid: String,
+    pub jwks: Option<JwkSet>,
 }
 
 #[skip_serializing_none]
