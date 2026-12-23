@@ -357,16 +357,18 @@ SIOPv2 draft 13: the wallet acts as an OpenID Provider and issues ID tokens abou
   verifier accepts with what the wallet supports; `generate_response`; `send_response` posts the
   response (`direct_post`) or returns it for a redirect.
 - **`RelyingParty`** (verifier side): `encode` signs an `AuthorizationRequest<Object<E>>` as a
-  JWT; `validate_response` decodes the ID token. It is generic over `E`, which is how the
-  `oid4vc-manager` flows reuse it for OID4VP requests.
+  JWT. It is generic over `E`, which is how the `oid4vc-manager` flows reuse it for OID4VP requests.
+  `validate_response` is for SIOPv2 only: it takes the request that was sent, verifies the signature of
+  the ID token and checks that the token answers that request (`IdToken::validate`: `iss` and `sub`
+  are the DID that signed it, `aud`, `nonce`, `exp`, `nbf`).
 
 ## `oid4vc-manager`
 
 Thin, opinionated wrappers plus the only server in the workspace:
 
 - `ProviderManager` and `RelyingPartyManager` wrap `siopv2::Provider` / `RelyingParty` with
-  the lists of supported algorithms and subject syntax types. `RelyingPartyManager::validate_response`
-  is deprecated for OID4VP in favour of `VpTokenValidator`.
+  the lists of supported algorithms and subject syntax types. OID4VP responses are validated with
+  `VpTokenValidator`.
 - `CredentialIssuerManager<S: Storage>` builds a `CredentialIssuer` whose metadata points at an
   `axum` `Server` with the routes `/.well-known/oauth-authorization-server`,
   `/.well-known/openid-credential-issuer`, `/credential_offer`, `/par`, `/authorize`, `/token`,

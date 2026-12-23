@@ -257,11 +257,10 @@ async fn test_implicit_flow(#[case] did_method: &str) {
         serde_urlencoded::from_bytes(post_request.body.as_slice()).unwrap();
 
     // The `RelyingParty` then validates the authorization_response by decoding the header of the id_token, by fetching the public
-    // key corresponding to the key identifier and finally decoding the id_token using the public key and by
-    // validating the signature.
-    #[allow(deprecated)]
+    // key corresponding to the key identifier, by verifying the signature of the id_token with it and by checking that
+    // the id_token answers the authorization_request.
     let id_token = relying_party_manager
-        .validate_response(&authorization_response)
+        .validate_response(&authorization_request, &authorization_response)
         .await
         .unwrap();
     assert_eq!(

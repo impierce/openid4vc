@@ -159,9 +159,8 @@ async fn a_request_object_and_an_id_token_are_signed_with_ml_dsa_and_verified() 
         );
 
         // The relying party verifies it with the key its `kid` names.
-        #[allow(deprecated)]
         let validated = relying_party_manager
-            .validate_response(&authorization_response)
+            .validate_response(&authorization_request, &authorization_response)
             .await
             .unwrap();
         assert_eq!(validated.rfc7519_claims.iss.as_deref(), Some(PROVIDER));
@@ -169,9 +168,8 @@ async fn a_request_object_and_an_id_token_are_signed_with_ml_dsa_and_verified() 
         assert_eq!(validated.nonce.as_deref(), Some("n-0S6_WzA2Mj"));
 
         authorization_response.extension.id_token = with_tampered_signature(&id_token);
-        #[allow(deprecated)]
         let error = relying_party_manager
-            .validate_response(&authorization_response)
+            .validate_response(&authorization_request, &authorization_response)
             .await
             .unwrap_err();
         assert!(
@@ -263,7 +261,7 @@ async fn a_signature_presented_under_another_algorithm_is_refused() {
         // The control: the ID Token as the provider wrote it, and its claims signed again under its algorithm.
         let mut response = response(provider).await;
         let id_token = relying_party_manager(relying_party)
-            .validate_response(&response)
+            .validate_response(&siopv2_request(None), &response)
             .await
             .unwrap();
         let claims = serde_json::to_value(&id_token).unwrap();
@@ -273,7 +271,7 @@ async fn a_signature_presented_under_another_algorithm_is_refused() {
         };
         response.extension.id_token = signed_as(provider.algorithm()).await;
         relying_party_manager(relying_party)
-            .validate_response(&response)
+            .validate_response(&siopv2_request(None), &response)
             .await
             .unwrap();
 
@@ -284,7 +282,7 @@ async fn a_signature_presented_under_another_algorithm_is_refused() {
             (&es256_relying_party, JwsAlgorithm::ES256),
         ] {
             let error = relying_party_manager(relying_party)
-                .validate_response(&response)
+                .validate_response(&siopv2_request(None), &response)
                 .await
                 .unwrap_err();
             assert!(
@@ -321,7 +319,7 @@ async fn the_relying_party_refuses_an_id_token_signed_with_an_algorithm_that_is_
 
         let error = RelyingPartyManager::new(relying_party.clone(), "did:test", vec![own])
             .unwrap()
-            .validate_response(&response)
+            .validate_response(&siopv2_request(Some(signed_with)), &response)
             .await
             .unwrap_err();
         assert_eq!(
@@ -332,7 +330,7 @@ async fn the_relying_party_refuses_an_id_token_signed_with_an_algorithm_that_is_
         // The control: with the algorithm among its own, the relying party takes the same ID Token.
         let id_token = RelyingPartyManager::new(relying_party, "did:test", vec![own, signed_with])
             .unwrap()
-            .validate_response(&response)
+            .validate_response(&siopv2_request(Some(signed_with)), &response)
             .await
             .unwrap();
         assert_eq!(id_token.rfc7519_claims.iss.as_deref(), Some(PROVIDER));

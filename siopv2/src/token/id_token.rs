@@ -1,5 +1,9 @@
 use super::id_token_builder::IdTokenBuilder;
+use crate::siopv2::SIOPv2;
 use crate::{StandardClaimsValues, parse_other};
+use anyhow::{Result, ensure};
+use chrono::Utc;
+use oid4vc_core::authorization_request::{AuthorizationRequest, Object};
 use oid4vc_core::{JsonObject, RFC7519Claims};
 use serde::{Deserialize, Serialize};
 use serde_with::skip_serializing_none;
@@ -27,7 +31,59 @@ impl IdToken {
     pub fn builder() -> IdTokenBuilder {
         IdTokenBuilder::new()
     }
+
+    /// Checks that this ID Token, signed with the key `kid` names, answers `authorization_request`, as [SIOPv2,
+    /// Section 11.1](https://openid.net/specs/openid-connect-self-issued-v2-1_0-13.html#name-self-issued-id-token-valida)
+    /// has it for a subject that is a DID:
+    ///
+    /// - `iss` and `sub` are both the DID of `kid`: nobody else can speak for that DID.
+    /// - `aud` is the `client_id` of the request.
+    /// - `nonce` is the one of the request.
+    /// - `exp` is present and not passed, and `nbf`, if present, is at most a minute ahead.
+    ///
+    /// The signature is the caller's to verify: [`RelyingParty::validate_response`](crate::RelyingParty::validate_response)
+    /// does both.
+    pub fn validate(&self, authorization_request: &AuthorizationRequest<Object<SIOPv2>>, kid: &str) -> Result<()> {
+        let claims = &self.rfc7519_claims;
+        let request = &authorization_request.body;
+        let now = Utc::now().timestamp();
+
+        let signer = kid
+            .split_once('#')
+            .map(|(did, _)| did)
+            .filter(|did| did.starts_with("did:"));
+        ensure!(signer.is_some(), "The `kid` of the ID Token is not a DID URL of a key.");
+        ensure!(
+            claims.iss.as_deref() == signer,
+            "The `iss` of the ID Token is not the DID that signed it."
+        );
+        ensure!(
+            claims.sub.as_deref() == signer,
+            "The `sub` of the ID Token is not the DID that signed it."
+        );
+        ensure!(
+            claims.aud.as_deref() == Some(request.client_id.as_str()),
+            "The `aud` of the ID Token is not the `client_id` of the request."
+        );
+        ensure!(
+            self.nonce.as_deref() == Some(request.extension.nonce.as_str()),
+            "The `nonce` of the ID Token is not the one of the request."
+        );
+        ensure!(
+            claims.exp.is_some_and(|exp| exp >= now),
+            "The ID Token is expired or has no `exp`."
+        );
+        ensure!(
+            claims.nbf.is_none_or(|nbf| nbf <= now + NOT_BEFORE_LEEWAY),
+            "The ID Token is not valid yet."
+        );
+
+        Ok(())
+    }
 }
+
+/// How many seconds the clock of the wallet may run ahead of the one of the relying party.
+const NOT_BEFORE_LEEWAY: i64 = 60;
 
 // TODO: Make feature complete.
 #[derive(Serialize, Deserialize, Debug, Default, PartialEq, Clone)]

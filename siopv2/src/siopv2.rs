@@ -159,6 +159,8 @@ impl Extension for SIOPv2 {
         })
     }
 
+    /// Verifies the signature of the ID Token only. Whether it answers the request that was sent is checked by
+    /// [`IdToken::validate`], and both by [`RelyingParty::validate_response`](crate::RelyingParty::validate_response).
     async fn decode_authorization_response(
         validator: Validator,
         authorization_response: &AuthorizationResponse<Self>,
@@ -255,10 +257,24 @@ mod tests {
         assert_eq!(algorithms(not_asked).await, vec![JwsAlgorithm::EdDSA]);
     }
 
+    use oid4vc_core::authorization_request::{AuthorizationRequest, Object};
     use oid4vc_core::authorization_response::AuthorizationResponse;
     use oid4vc_core::test_utils::{KeyStoreSubject, WithVerifier};
 
     const RELYING_PARTY: &str = "did:test:relying-party";
+
+    /// The request [`response_signed_with`] answers.
+    fn request() -> AuthorizationRequest<Object<SIOPv2>> {
+        serde_json::from_value(json!({
+            "client_id": RELYING_PARTY,
+            "redirect_uri": "https://client.example.org/cb",
+            "response_type": "id_token",
+            "scope": "openid",
+            "nonce": "n-0S6_WzA2Mj",
+            "client_metadata": { "subject_syntax_types_supported": ["did:test"] }
+        }))
+        .unwrap()
+    }
 
     /// The response of a provider with a key for `algorithm`: an ID Token for [`RELYING_PARTY`] signed with that key.
     async fn response_signed_with(algorithm: JwsAlgorithm) -> (Arc<KeyStoreSubject>, AuthorizationResponse<SIOPv2>) {
@@ -350,18 +366,16 @@ mod tests {
         let relying_party = crate::RelyingParty::new(Arc::new(relying_party), "did:test").unwrap();
 
         for accepted_algorithms in [&[JwsAlgorithm::EdDSA, JwsAlgorithm::MlDsa65][..], &[]] {
-            #[allow(deprecated)]
             let error = relying_party
-                .validate_response(&response, accepted_algorithms)
+                .validate_response(&request(), &response, accepted_algorithms)
                 .await
                 .unwrap_err();
             assert_eq!(error.to_string(), "A JWT signed with ES256 is not accepted here.");
         }
 
         // The control: with its algorithm in the list, the same ID Token is valid.
-        #[allow(deprecated)]
         let id_token = relying_party
-            .validate_response(&response, &[JwsAlgorithm::EdDSA, JwsAlgorithm::ES256])
+            .validate_response(&request(), &response, &[JwsAlgorithm::EdDSA, JwsAlgorithm::ES256])
             .await
             .unwrap();
         assert_eq!(id_token.rfc7519_claims.aud.as_deref(), Some(RELYING_PARTY));
@@ -376,14 +390,84 @@ mod tests {
             .knowing(&provider);
         let relying_party = Arc::new(WithVerifier::new(relying_party));
 
-        #[allow(deprecated)]
         let id_token = crate::RelyingParty::new(relying_party.clone(), "did:test")
             .unwrap()
-            .validate_response(&response, &[JwsAlgorithm::EdDSA])
+            .validate_response(&request(), &response, &[JwsAlgorithm::EdDSA])
             .await
             .unwrap();
 
         assert_eq!(id_token.nonce.as_deref(), Some("n-0S6_WzA2Mj"));
         assert_eq!(relying_party.verifier.count(), 1);
+    }
+
+    /// Each change is to one claim of an ID Token that is valid without it, and the provider signs the changed claims
+    /// with its own key.
+    #[tokio::test]
+    async fn an_id_token_that_does_not_answer_the_request_is_refused() {
+        let (provider, mut response) = response_signed_with(JwsAlgorithm::EdDSA).await;
+        let relying_party = KeyStoreSubject::new(RELYING_PARTY, "key-1", JwsAlgorithm::EdDSA)
+            .await
+            .unwrap()
+            .knowing(&provider);
+        let relying_party = crate::RelyingParty::new(Arc::new(relying_party), "did:test").unwrap();
+        let now = Utc::now().timestamp();
+        let not_the_issuer = "The `iss` of the ID Token is not the DID that signed it.";
+        let not_the_subject = "The `sub` of the ID Token is not the DID that signed it.";
+        let not_the_audience = "The `aud` of the ID Token is not the `client_id` of the request.";
+        let not_the_nonce = "The `nonce` of the ID Token is not the one of the request.";
+        let expired = "The ID Token is expired or has no `exp`.";
+
+        for (claim, value, refusal) in [
+            ("nonce", json!("n-0S6_WzA2Mj"), None),
+            ("nbf", json!(now), None),
+            ("iss", json!("did:test:victim"), Some(not_the_issuer)),
+            ("iss", json!(null), Some(not_the_issuer)),
+            ("sub", json!("did:test:victim"), Some(not_the_subject)),
+            ("sub", json!(null), Some(not_the_subject)),
+            ("aud", json!("did:test:other-relying-party"), Some(not_the_audience)),
+            ("aud", json!(null), Some(not_the_audience)),
+            ("nonce", json!("of-another-request"), Some(not_the_nonce)),
+            ("nonce", json!(null), Some(not_the_nonce)),
+            ("exp", json!(now - 60), Some(expired)),
+            ("exp", json!(null), Some(expired)),
+            ("nbf", json!(now + 3600), Some("The ID Token is not valid yet.")),
+        ] {
+            let mut claims = json!({
+                "iss": "did:test:provider",
+                "sub": "did:test:provider",
+                "aud": RELYING_PARTY,
+                "nonce": "n-0S6_WzA2Mj",
+                "exp": now + 600,
+                "iat": now
+            });
+            claims[claim] = value.clone();
+            let header = json!({ "alg": "EdDSA", "typ": "JWT", "kid": "did:test:provider#key-1" });
+            response.extension.id_token = provider.sign_as_is(&header, &claims).await.unwrap();
+
+            let result = relying_party
+                .validate_response(&request(), &response, &[JwsAlgorithm::EdDSA])
+                .await;
+            assert_eq!(
+                result.err().map(|error| error.to_string()).as_deref(),
+                refusal,
+                "{claim}: {value}"
+            );
+        }
+    }
+
+    #[tokio::test]
+    async fn a_response_with_another_state_than_the_request_is_refused() {
+        let (provider, mut response) = response_signed_with(JwsAlgorithm::EdDSA).await;
+        let relying_party = crate::RelyingParty::new(provider, "did:test").unwrap();
+        let mut request = request();
+        request.body.state = Some("state".to_string());
+
+        for (state, accepted) in [(Some("state"), true), (Some("other"), false), (None, false)] {
+            response.state = state.map(ToString::to_string);
+            let result = relying_party
+                .validate_response(&request, &response, &[JwsAlgorithm::EdDSA])
+                .await;
+            assert_eq!(result.is_ok(), accepted, "{state:?}");
+        }
     }
 }
