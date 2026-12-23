@@ -7,6 +7,20 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+## [0.11.0](https://github.com/impierce/openid4vc/compare/siopv2-v0.10.0...siopv2-v0.11.0) - 2026-12-23
+
+### Added
+
+- [**breaking**] validate SIOPv2 ID Token against its request ([#272](https://github.com/impierce/openid4vc/pull/272))
+- [**breaking**] encrypt OpenID4VP responses for `direct_post.jwt` ([#271](https://github.com/impierce/openid4vc/pull/271))
+- *(siopv2)* [**breaking**] verify Request Objects of `x509_san_dns` and `x509_hash` clients ([#267](https://github.com/impierce/openid4vc/pull/267))
+- [**breaking**] sign and verify JWTs with JOSE types from IdentityKit ([#264](https://github.com/impierce/openid4vc/pull/264))
+
+### Fixed
+
+- *(siopv2)* refuse expired Request Objects of DID clients ([#258](https://github.com/impierce/openid4vc/pull/258))
+- *(siopv2)* use only Request Object parameters when one is present ([#261](https://github.com/impierce/openid4vc/pull/261))
+
 ## [0.10.0](https://github.com/impierce/openid4vc/compare/siopv2-v0.9.0...siopv2-v0.10.0) - 2026-12-07
 
 ### Added

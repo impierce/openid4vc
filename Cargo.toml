@@ -35,11 +35,11 @@ monostate = "1.0"
 nutype = { version = "0.8", features = ["serde"] }
 # The workspace crates, with the version `cargo publish` requires next to the path. Without their default features:
 # each crate passes its own `secp256k1` and `rsa` on to the crates it builds on, so that turning one off turns it off.
-oid4vc-core = { path = "oid4vc-core", version = "0.10.0", default-features = false }
-oid4vc-manager = { path = "oid4vc-manager", version = "0.11.0", default-features = false }
-oid4vci = { path = "oid4vci", version = "0.11.0", default-features = false }
-oid4vp = { path = "oid4vp", version = "0.12.0", default-features = false }
-siopv2 = { path = "siopv2", version = "0.10.0", default-features = false }
+oid4vc-core = { path = "oid4vc-core", version = "0.11.0", default-features = false }
+oid4vc-manager = { path = "oid4vc-manager", version = "0.12.0", default-features = false }
+oid4vci = { path = "oid4vci", version = "0.12.0", default-features = false }
+oid4vp = { path = "oid4vp", version = "0.13.0", default-features = false }
+siopv2 = { path = "siopv2", version = "0.11.0", default-features = false }
 reqwest = { version = "0.13", default-features = false, features = [
     "json",
     "rustls-no-provider",
