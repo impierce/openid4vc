@@ -253,8 +253,9 @@ mod tests {
         )
         .unwrap();
 
-        #[allow(deprecated)]
-        let res = relying_party_manager.validate_response(&authorization_response).await;
-        assert!(res.is_ok());
+        relying_party_manager
+            .validate_response(&authorization_request, &authorization_response)
+            .await
+            .unwrap();
     }
 }

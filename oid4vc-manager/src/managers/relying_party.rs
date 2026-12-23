@@ -4,9 +4,9 @@ use oid4vc_core::{
     authorization_request::{AuthorizationRequest, Object},
     authorization_response::AuthorizationResponse,
     jwt::JwsAlgorithm,
-    openid4vc_extension::{Extension, ResponseHandle},
+    openid4vc_extension::Extension,
 };
-use siopv2::RelyingParty;
+use siopv2::{IdToken, RelyingParty, siopv2::SIOPv2};
 use std::sync::Arc;
 
 /// Manager struct for [`siopv2::RelyingParty`].
@@ -46,17 +46,20 @@ impl RelyingPartyManager {
             .await
     }
 
-    #[deprecated(
-        note = "This function is only used for validating `SIOPv2` Authorization Responses. For validating `OID4VP` Authorization Responses use the `VpTokenValidator` instead."
-    )]
-    pub async fn validate_response<E: Extension>(
+    /// Validates the response to `authorization_request` and returns its ID Token, which may be signed with any of the
+    /// [supported algorithms](Self::supported_signing_algorithms): see [`RelyingParty::validate_response`].
+    pub async fn validate_response(
         &self,
-        authorization_response: &AuthorizationResponse<E>,
-    ) -> Result<<E::ResponseHandle as ResponseHandle>::ResponseItem> {
+        authorization_request: &AuthorizationRequest<Object<SIOPv2>>,
+        authorization_response: &AuthorizationResponse<SIOPv2>,
+    ) -> Result<IdToken> {
         tracing::debug!("RelyingPartyManager: validating authorization response");
-        #[allow(deprecated)]
         self.relying_party
-            .validate_response(authorization_response, &self.supported_signing_algorithms)
+            .validate_response(
+                authorization_request,
+                authorization_response,
+                &self.supported_signing_algorithms,
+            )
             .await
     }
 
