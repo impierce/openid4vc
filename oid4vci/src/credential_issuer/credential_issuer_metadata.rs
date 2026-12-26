@@ -70,9 +70,9 @@ pub struct CredentialIssuerMetadata {
 impl Default for CredentialIssuerMetadata {
     fn default() -> Self {
         Self {
-            credential_issuer: "https://example.com".parse().unwrap(),
+            credential_issuer: "https://example.com".parse().expect("a constant URL"),
             authorization_servers: Default::default(),
-            credential_endpoint: Url::parse("https://example.com").unwrap(),
+            credential_endpoint: Url::parse("https://example.com").expect("a constant URL"),
             nonce_endpoint: Default::default(),
             deferred_credential_endpoint: Default::default(),
             notification_endpoint: Default::default(),

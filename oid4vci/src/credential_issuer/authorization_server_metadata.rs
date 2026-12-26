@@ -48,7 +48,7 @@ pub struct AuthorizationServerMetadata {
 impl Default for AuthorizationServerMetadata {
     fn default() -> Self {
         Self {
-            issuer: Url::parse("https://example.com").unwrap(),
+            issuer: Url::parse("https://example.com").expect("a constant URL"),
             authorization_endpoint: Default::default(),
             token_endpoint: Default::default(),
             jwks_uri: Default::default(),

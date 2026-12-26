@@ -149,7 +149,10 @@ impl Extension for SIOPv2 {
         state: Option<String>,
     ) -> anyhow::Result<AuthorizationResponse<Self>> {
         let extension = AuthorizationResponseParameters {
-            id_token: jwts[0].to_string(),
+            id_token: jwts
+                .into_iter()
+                .next()
+                .ok_or_else(|| anyhow::anyhow!("There is no ID Token to respond with"))?,
         };
 
         Ok(AuthorizationResponse {
@@ -308,6 +311,21 @@ mod tests {
         )
         .unwrap();
         (provider, response)
+    }
+
+    #[test]
+    fn a_response_without_an_id_token_is_an_error() {
+        let response = SIOPv2::build_authorization_response(
+            vec![],
+            Default::default(),
+            "https://client.example.org/cb".to_string(),
+            None,
+        );
+
+        assert_eq!(
+            response.unwrap_err().to_string(),
+            "There is no ID Token to respond with"
+        );
     }
 
     #[tokio::test]

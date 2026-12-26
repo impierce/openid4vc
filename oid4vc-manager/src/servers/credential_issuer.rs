@@ -13,6 +13,7 @@ use axum_auth::AuthBearer;
 use oid4vc_core::{Validator, utils::form_urlencoded::from_form_urlencoded_string};
 use oid4vci::{
     credential_request::{CredentialIdentifierOrCredentialConfigurationId, CredentialRequest},
+    errors::{CredentialErrorResponse, ErrorStatusCode, OID4VCError},
     notification_request::NotificationRequest,
     token_request::TokenRequest,
 };
@@ -143,26 +144,21 @@ async fn par<S: Storage>(
     State(credential_issuer_manager): State<CredentialIssuerManager<S>>,
     Form(_pushed_authorization_request): Form<serde_json::Value>,
 ) -> impl IntoResponse {
-    (
-        StatusCode::CREATED,
-        Json(
-            credential_issuer_manager
-                .storage
-                .get_pushed_authorization_response()
-                .unwrap(),
-        ),
-    )
+    match credential_issuer_manager.storage.get_pushed_authorization_response() {
+        Some(response) => (StatusCode::CREATED, Json(response)).into_response(),
+        None => StatusCode::INTERNAL_SERVER_ERROR.into_response(),
+    }
 }
 
 async fn authorize<S: Storage>(
     State(credential_issuer_manager): State<CredentialIssuerManager<S>>,
     Form(_authorization_request): Form<serde_json::Value>,
 ) -> impl IntoResponse {
-    (
-        // TODO: should be 302 Found + implement proper error response.
-        StatusCode::OK,
-        Json(credential_issuer_manager.storage.get_authorization_response().unwrap()),
-    )
+    // TODO: should be 302 Found + implement proper error response.
+    match credential_issuer_manager.storage.get_authorization_response() {
+        Some(response) => (StatusCode::OK, Json(response)).into_response(),
+        None => StatusCode::INTERNAL_SERVER_ERROR.into_response(),
+    }
 }
 
 async fn token<S: Storage>(
@@ -204,7 +200,7 @@ async fn credential<S: Storage>(
     AuthBearer(access_token): AuthBearer,
     Json(credential_request): Json<CredentialRequest>,
 ) -> impl IntoResponse {
-    // TODO: The bunch of unwrap's here should be replaced with error responses as described here: https://openid.net/specs/openid-4-verifiable-credential-issuance-1_0.html#name-credential-error-response
+    // TODO: The error responses here should be the ones described here: https://openid.net/specs/openid-4-verifiable-credential-issuance-1_0.html#name-credential-error-response
     let credential_configuration_id = match credential_request.credential_identifier_or_credential_configuration_id {
         CredentialIdentifierOrCredentialConfigurationId::CredentialIdentifier(_) => {
             return (
@@ -218,13 +214,20 @@ async fn credential<S: Storage>(
         }
     };
 
+    // Every Credential Configuration is issued bound to a key here, so a request without `proofs` is refused:
+    // `invalid_proof`, "if the field is missing" (OpenID4VCI 1.0, Section 8.3.1.2).
+    let Some(proofs) = credential_request.proofs else {
+        let error = OID4VCError::new(CredentialErrorResponse::InvalidProof);
+        return (error.error.status_code(), Json(error)).into_response();
+    };
+
     // The proofs are validated for the Credential Configuration asked for: one that binds to a JWK takes a proof
     // that names its key by `jwk`, an Ed25519, a P-256 or an ML-DSA key. They have to be signed with an algorithm
     // this issuer takes key proofs in.
     let validated_proofs = match credential_issuer_manager
         .credential_issuer
         .validate_proofs_for_configuration(
-            credential_request.proofs.unwrap(),
+            proofs,
             Validator::Subject(credential_issuer_manager.credential_issuer.subject.clone()),
             &credential_configuration_id,
             &credential_issuer_manager.proof_signing_algorithms,
@@ -244,27 +247,25 @@ async fn credential<S: Storage>(
         .expect("checked to be non-empty")
         .key;
 
-    (
-        StatusCode::OK,
-        AppendHeaders([("Cache-Control", "no-store")]),
-        Json(
-            credential_issuer_manager
-                .storage
-                .get_credential_response(
-                    access_token,
-                    credential_configuration_id,
-                    proof_key,
-                    credential_issuer_manager
-                        .credential_issuer
-                        .metadata
-                        .credential_issuer
-                        .url(),
-                    credential_issuer_manager.credential_issuer.subject.clone(),
-                )
-                .unwrap(),
-        ),
-    )
-        .into_response()
+    match credential_issuer_manager.storage.get_credential_response(
+        access_token,
+        credential_configuration_id,
+        proof_key,
+        credential_issuer_manager
+            .credential_issuer
+            .metadata
+            .credential_issuer
+            .url(),
+        credential_issuer_manager.credential_issuer.subject.clone(),
+    ) {
+        Some(credential_response) => (
+            StatusCode::OK,
+            AppendHeaders([("Cache-Control", "no-store")]),
+            Json(credential_response),
+        )
+            .into_response(),
+        None => StatusCode::INTERNAL_SERVER_ERROR.into_response(),
+    }
 }
 
 async fn notification(

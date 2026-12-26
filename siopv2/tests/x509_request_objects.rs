@@ -1,6 +1,10 @@
 //! Request Objects of Verifiers with the `x509_san_dns` and `x509_hash` Client Identifier Prefixes (OpenID4VP 1.0,
 //! Section 5.9.3), verified under `x5c` against the certificates of `tests/x509/`, which `tests/x509/generate.sh`
 //! makes with OpenSSL: a root CA as trust anchor, an intermediate CA under it and leaves under that.
+#![allow(
+    clippy::unwrap_used,
+    reason = "a test may panic; `allow-unwrap-in-tests` misses the helpers outside `#[test]` functions"
+)]
 
 use base64::{
     Engine as _,

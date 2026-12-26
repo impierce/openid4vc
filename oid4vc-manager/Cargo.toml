@@ -54,3 +54,6 @@ rand = "0.10"
 rstest = "0.29"
 uuid = { version = "1.4", features = ["v4", "fast-rng"] }
 wiremock = "0.6"
+
+[lints]
+workspace = true
