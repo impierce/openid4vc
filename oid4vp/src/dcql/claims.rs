@@ -1,4 +1,5 @@
 use super::dcql_query::ClaimQuery;
+use oid4vc_core::claim_path_pointer::{ClaimPathElement, ClaimPathPointer};
 use thiserror::Error;
 
 #[derive(Debug, Error)]
@@ -17,6 +18,11 @@ pub enum DcqlClaimsError {
     DuplicateClaimId(String, usize),
     #[error("Claim ID '{0}' not found in claims at claim_set[{1}][{2}]")]
     InvalidClaimIdReference(String, usize, usize),
+    #[error(
+        "The path of the claims query at index {0} is not the namespace and the data element identifier of an mdoc, \
+         two strings (OID4VP 1.0, Section 7.2)"
+    )]
+    InvalidMdocClaimPath(usize),
 }
 
 #[derive(Debug)]
@@ -37,6 +43,23 @@ pub fn validate_claims(claims: &[ClaimQuery], ctx: &ClaimsContext) -> Result<(),
         validate_claims_without_sets(claims)?;
     }
     Ok(())
+}
+
+/// Checks that every path in `claims` addresses a data element of an mdoc ([`mdoc_data_element`]).
+pub fn validate_mdoc_claims(claims: &[ClaimQuery]) -> Result<(), DcqlClaimsError> {
+    match claims.iter().position(|claim| mdoc_data_element(&claim.path).is_none()) {
+        Some(index) => Err(DcqlClaimsError::InvalidMdocClaimPath(index)),
+        None => Ok(()),
+    }
+}
+
+/// The namespace and the data element identifier `path` addresses in an mdoc. `None` if it is not exactly two strings,
+/// which "a claims path pointer into an mdoc" has to be (OID4VP 1.0, Section 7.2).
+pub fn mdoc_data_element(path: &ClaimPathPointer) -> Option<(&str, &str)> {
+    match path.as_ref().as_slice() {
+        [ClaimPathElement::String(name_space), ClaimPathElement::String(element)] => Some((name_space, element)),
+        _ => None,
+    }
 }
 
 #[tracing::instrument(level = "debug", err, skip(claims, claim_sets))]

@@ -133,7 +133,7 @@ impl<S: Storage> CredentialIssuerManager<S> {
 ///
 /// For `jwt` key proofs, each lists the algorithms of its `proof_signing_alg_values_supported` that a key proof for it
 /// is accepted in, in the order the configuration has them: the ones the Credential Issuer takes key proofs in and,
-/// for a configuration that binds to a JWK only, that are among [`JWK_ALGORITHMS`], as a key proof for it names its
+/// for a configuration that binds to a key only (`jwk`, `cose_key`), that are among [`JWK_ALGORITHMS`], as a key proof for it names its
 /// key by `jwk`. An entry that is no algorithm name is left out.
 ///
 /// A configuration left with no algorithm is not listed: `proof_signing_alg_values_supported` is "a non-empty array"
@@ -145,7 +145,10 @@ fn advertised_configurations(
 ) -> HashMap<String, CredentialConfigurationsSupportedObject> {
     configurations.retain(|credential_configuration_id, configuration| {
         let binding_methods = &configuration.cryptographic_binding_methods_supported;
-        let binds_to_a_jwk_only = !binding_methods.is_empty() && binding_methods.iter().all(|method| method == "jwk");
+        let binds_to_a_key_only = !binding_methods.is_empty()
+            && binding_methods
+                .iter()
+                .all(|method| matches!(method.as_str(), "jwk" | "cose_key"));
         let Some(key_proof_metadata) = configuration.proof_types_supported.get_mut(&ProofType::Jwt) else {
             return true;
         };
@@ -153,7 +156,7 @@ fn advertised_configurations(
         listed_algorithms.retain(|listed| {
             proof_signing_algorithms.iter().any(|algorithm| {
                 matches!(listed, AlgIdentifier::String(name) if algorithm.as_str() == name)
-                    && (!binds_to_a_jwk_only || JWK_ALGORITHMS.contains(algorithm))
+                    && (!binds_to_a_key_only || JWK_ALGORITHMS.contains(algorithm))
             })
         });
         if listed_algorithms.is_empty() {
@@ -252,10 +255,11 @@ mod tests {
     }
 
     #[test]
-    fn a_configuration_that_binds_to_a_jwk_only_lists_the_algorithms_a_jwk_proof_is_taken_in() {
+    fn a_configuration_that_binds_to_a_key_only_lists_the_algorithms_a_jwk_proof_is_taken_in() {
         let algorithms = ["ML-DSA-65", "ES256K", "ES256", "EdDSA"];
         let configurations = [
             ("jwk", configuration(&["jwk"], jwt_proofs(&algorithms))),
+            ("cose_key", configuration(&["cose_key"], jwt_proofs(&algorithms))),
             (
                 "jwk_and_did",
                 configuration(&["jwk", "did:key"], jwt_proofs(&algorithms)),
@@ -277,6 +281,7 @@ mod tests {
         assert_eq!(
             advertised(&configurations, &taken),
             [
+                listed("cose_key", &by_jwk),
                 listed("did", &algorithms),
                 listed("jwk", &by_jwk),
                 listed("jwk_and_did", &algorithms)

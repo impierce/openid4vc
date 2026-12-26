@@ -18,4 +18,10 @@ The choice of OAuth 2.0 as the foundational protocol is strategic, as it provide
 
 Furthermore, this specification serves the purpose of extending OpenID Connect deployments. By doing so, it empowers these deployments with the capability to transport Verifiable Presentations. The inclusion of Verifiable Presentations enhances the capabilities of OpenID Connect deployments and broadens the scope of their applications.
 
+## mdoc
+
+Presentations in the `mso_mdoc` format are bound to where the response goes, next to the `client_id` and the `nonce`: see the `mdoc` module, for the Wallet and the Verifier. The Verifier validates them with `VpTokenValidator::validate_vp_token_sent_to` and a key resolver that accepts the certificate chain of the issuer, such as identity-kit's `X509Resolver`. Not supported: `deviceMac`, status lists in CWT form, and the Digital Credentials API.
+
+## SIOPv2
+
 It's worth noting that this specification can also be used in conjunction with [SIOPv2](../siopv2) when implementers require OpenID Connect functionalities, such as the issuance of Self-Issued ID Tokens. This flexibility allows for the integration of OpenID Connect features into the Verifiable Credentials ecosystem.

@@ -1279,9 +1279,9 @@ checksum = "b9e0384b61958566e926dc50660321d12159025e767c18e043daf26b70104c39"
 
 [[package]]
 name = "identity-kit"
-version = "0.7.0"
+version = "0.7.1"
 source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "4310a6c956339c40675bb74056b35fef57d4611d0040849b43469e4e5b87f9b5"
+checksum = "2c4ad3c62535c9f8cc273ed80527cf42b86dac4450a587e5dce38ff7f6b0a041"
 dependencies = [
  "aes-gcm",
  "async-trait",
@@ -1905,6 +1905,7 @@ version = "0.13.0"
 dependencies = [
  "anyhow",
  "async-trait",
+ "base64 0.23.1",
  "futures",
  "getset",
  "identity-kit",
@@ -1913,6 +1914,7 @@ dependencies = [
  "nutype",
  "oid4vc-core",
  "oid4vci",
+ "p256",
  "reqwest",
  "reqwest-middleware",
  "serde",

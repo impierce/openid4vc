@@ -1,4 +1,4 @@
-use super::claims::{ClaimsContext, DcqlClaimsError, validate_claims};
+use super::claims::{ClaimsContext, DcqlClaimsError, validate_claims, validate_mdoc_claims};
 use super::meta::{MetaContext, MetaError, validate_meta};
 use nutype::nutype;
 use oid4vc_core::{
@@ -171,7 +171,11 @@ impl CredentialQuery {
             claim_sets: &self.claim_sets,
         };
 
-        validate_claims(self.claims.as_deref().unwrap_or(&[]), &claims_ctx)?;
+        let claims = self.claims.as_deref().unwrap_or(&[]);
+        validate_claims(claims, &claims_ctx)?;
+        if self.format == Format::MsoMdoc {
+            validate_mdoc_claims(claims)?;
+        }
 
         Ok(())
     }
@@ -246,6 +250,9 @@ pub struct ClaimQuery {
     pub id: Option<String>,
     pub path: ClaimPathPointer,
     pub values: Option<ClaimValues>,
+    /// For `mso_mdoc` only: whether the Verifier intends to keep the data element longer than it needs it for this
+    /// transaction (`IntentToRetain` of ISO/IEC 18013-5; OID4VP 1.0, Appendix B.2.4). `None` makes no statement.
+    pub intent_to_retain: Option<bool>,
 }
 
 #[cfg(test)]
@@ -269,6 +276,26 @@ mod tests {
         ClaimValues::try_new(values).unwrap()
     }
 
+    /// OID4VP 1.0, Appendix B.2.4.
+    #[test]
+    fn intent_to_retain_is_kept() {
+        for (claim, intent_to_retain) in [
+            (r#"{"path":["org.iso.18013.5.1","portrait"]}"#, None),
+            (
+                r#"{"path":["org.iso.18013.5.1","portrait"],"intent_to_retain":true}"#,
+                Some(true),
+            ),
+            (
+                r#"{"path":["org.iso.18013.5.1","portrait"],"intent_to_retain":false}"#,
+                Some(false),
+            ),
+        ] {
+            let query: ClaimQuery = from_str(claim).unwrap();
+            assert_eq!(query.intent_to_retain, intent_to_retain);
+            assert_eq!(serde_json::to_string(&query).unwrap(), claim);
+        }
+    }
+
     #[test]
     fn test_oid4vp_example_simple_mdoc() {
         assert_eq!(
@@ -289,7 +316,8 @@ mod tests {
                                 ClaimPathElement::String("org.iso.7367.1".to_string()),
                                 ClaimPathElement::String("vehicle_holder".to_string())
                             ]),
-                            values: None
+                            values: None,
+                            intent_to_retain: None,
                         },
                         ClaimQuery {
                             id: None,
@@ -297,7 +325,8 @@ mod tests {
                                 ClaimPathElement::String("org.iso.18013.5.1".to_string()),
                                 ClaimPathElement::String("first_name".to_string())
                             ]),
-                            values: None
+                            values: None,
+                            intent_to_retain: None,
                         }
                     ]),
                     claim_sets: None
@@ -325,12 +354,14 @@ mod tests {
                         ClaimQuery {
                             id: None,
                             path: test_claim_path(vec![ClaimPathElement::String("last_name".to_string())]),
-                            values: None
+                            values: None,
+                            intent_to_retain: None,
                         },
                         ClaimQuery {
                             id: None,
                             path: test_claim_path(vec![ClaimPathElement::String("first_name".to_string())]),
-                            values: None
+                            values: None,
+                            intent_to_retain: None,
                         },
                         ClaimQuery {
                             id: None,
@@ -338,7 +369,8 @@ mod tests {
                                 ClaimPathElement::String("address".to_string()),
                                 ClaimPathElement::String("street_address".to_string())
                             ]),
-                            values: None
+                            values: None,
+                            intent_to_retain: None,
                         }
                     ]),
                     claim_sets: None
@@ -366,12 +398,14 @@ mod tests {
                         ClaimQuery {
                             id: None,
                             path: test_claim_path(vec![ClaimPathElement::String("last_name".to_string())]),
-                            values: Some(test_claim_values(vec![ClaimValue::String("Doe".to_string())]))
+                            values: Some(test_claim_values(vec![ClaimValue::String("Doe".to_string())])),
+                            intent_to_retain: None,
                         },
                         ClaimQuery {
                             id: None,
                             path: test_claim_path(vec![ClaimPathElement::String("first_name".to_string())]),
-                            values: None
+                            values: None,
+                            intent_to_retain: None,
                         },
                         ClaimQuery {
                             id: None,
@@ -379,7 +413,8 @@ mod tests {
                                 ClaimPathElement::String("address".to_string()),
                                 ClaimPathElement::String("street_address".to_string())
                             ]),
-                            values: None
+                            values: None,
+                            intent_to_retain: None,
                         },
                         ClaimQuery {
                             id: None,
@@ -388,6 +423,7 @@ mod tests {
                                 ClaimValue::String("90210".to_string()),
                                 ClaimValue::String("90211".to_string())
                             ])),
+                            intent_to_retain: None,
                         },
                     ]),
                     claim_sets: None
@@ -418,27 +454,32 @@ mod tests {
                         ClaimQuery {
                             id: Some("a".to_string()),
                             path: test_claim_path(vec![ClaimPathElement::String("last_name".to_string())]),
-                            values: None
+                            values: None,
+                            intent_to_retain: None,
                         },
                         ClaimQuery {
                             id: Some("b".to_string()),
                             path: test_claim_path(vec![ClaimPathElement::String("postal_code".to_string())]),
-                            values: None
+                            values: None,
+                            intent_to_retain: None,
                         },
                         ClaimQuery {
                             id: Some("c".to_string()),
                             path: test_claim_path(vec![ClaimPathElement::String("locality".to_string())]),
-                            values: None
+                            values: None,
+                            intent_to_retain: None,
                         },
                         ClaimQuery {
                             id: Some("d".to_string()),
                             path: test_claim_path(vec![ClaimPathElement::String("region".to_string())]),
-                            values: None
+                            values: None,
+                            intent_to_retain: None,
                         },
                         ClaimQuery {
                             id: Some("e".to_string()),
                             path: test_claim_path(vec![ClaimPathElement::String("date_of_birth".to_string())]),
-                            values: None
+                            values: None,
+                            intent_to_retain: None,
                         },
                     ]),
                     claim_sets: Some(vec![
@@ -469,12 +510,14 @@ mod tests {
                             ClaimQuery {
                                 id: None,
                                 path: test_claim_path(vec![ClaimPathElement::String("given_name".to_string())]),
-                                values: None
+                                values: None,
+                                intent_to_retain: None,
                             },
                             ClaimQuery {
                                 id: None,
                                 path: test_claim_path(vec![ClaimPathElement::String("family_name".to_string())]),
-                                values: None
+                                values: None,
+                                intent_to_retain: None,
                             },
                             ClaimQuery {
                                 id: None,
@@ -482,7 +525,8 @@ mod tests {
                                     ClaimPathElement::String("address".to_string()),
                                     ClaimPathElement::String("street_address".to_string())
                                 ]),
-                                values: None
+                                values: None,
+                                intent_to_retain: None,
                             }
                         ]),
                         claim_sets: None
@@ -503,7 +547,8 @@ mod tests {
                                     ClaimPathElement::String("org.iso.7367.1".to_string()),
                                     ClaimPathElement::String("vehicle_holder".to_string())
                                 ]),
-                                values: None
+                                values: None,
+                                intent_to_retain: None,
                             },
                             ClaimQuery {
                                 id: None,
@@ -511,7 +556,8 @@ mod tests {
                                     ClaimPathElement::String("org.iso.18013.5.1".to_string()),
                                     ClaimPathElement::String("first_name".to_string())
                                 ]),
-                                values: None
+                                values: None,
+                                intent_to_retain: None,
                             }
                         ]),
                         claim_sets: None
@@ -545,7 +591,8 @@ mod tests {
                                     ClaimPathElement::String("org.iso.18013.5.1".to_string()),
                                     ClaimPathElement::String("given_name".to_string())
                                 ]),
-                                values: None
+                                values: None,
+                                intent_to_retain: None,
                             },
                             ClaimQuery {
                                 id: Some("family_name".to_string()),
@@ -553,7 +600,8 @@ mod tests {
                                     ClaimPathElement::String("org.iso.18013.5.1".to_string()),
                                     ClaimPathElement::String("family_name".to_string())
                                 ]),
-                                values: None
+                                values: None,
+                                intent_to_retain: None,
                             },
                             ClaimQuery {
                                 id: Some("portrait".to_string()),
@@ -561,7 +609,8 @@ mod tests {
                                     ClaimPathElement::String("org.iso.18013.5.1".to_string()),
                                     ClaimPathElement::String("portrait".to_string())
                                 ]),
-                                values: None
+                                values: None,
+                                intent_to_retain: None,
                             }
                         ]),
                         claim_sets: None
@@ -582,7 +631,8 @@ mod tests {
                                     ClaimPathElement::String("org.iso.18013.5.1".to_string()),
                                     ClaimPathElement::String("resident_address".to_string())
                                 ]),
-                                values: None
+                                values: None,
+                                intent_to_retain: None,
                             },
                             ClaimQuery {
                                 id: Some("resident_country".to_string()),
@@ -590,7 +640,8 @@ mod tests {
                                     ClaimPathElement::String("org.iso.18013.5.1".to_string()),
                                     ClaimPathElement::String("resident_country".to_string())
                                 ]),
-                                values: None
+                                values: None,
+                                intent_to_retain: None,
                             }
                         ]),
                         claim_sets: None
@@ -611,7 +662,8 @@ mod tests {
                                     ClaimPathElement::String("org.iso.18013.5.1".to_string()),
                                     ClaimPathElement::String("given_name".to_string())
                                 ]),
-                                values: None
+                                values: None,
+                                intent_to_retain: None,
                             },
                             ClaimQuery {
                                 id: Some("family_name".to_string()),
@@ -619,7 +671,8 @@ mod tests {
                                     ClaimPathElement::String("org.iso.18013.5.1".to_string()),
                                     ClaimPathElement::String("family_name".to_string())
                                 ]),
-                                values: None
+                                values: None,
+                                intent_to_retain: None,
                             },
                             ClaimQuery {
                                 id: Some("portrait".to_string()),
@@ -627,7 +680,8 @@ mod tests {
                                     ClaimPathElement::String("org.iso.18013.5.1".to_string()),
                                     ClaimPathElement::String("portrait".to_string())
                                 ]),
-                                values: None
+                                values: None,
+                                intent_to_retain: None,
                             }
                         ]),
                         claim_sets: None
@@ -648,7 +702,8 @@ mod tests {
                                     ClaimPathElement::String("org.iso.18013.5.1".to_string()),
                                     ClaimPathElement::String("resident_address".to_string())
                                 ]),
-                                values: None
+                                values: None,
+                                intent_to_retain: None,
                             },
                             ClaimQuery {
                                 id: Some("resident_country".to_string()),
@@ -656,7 +711,8 @@ mod tests {
                                     ClaimPathElement::String("org.iso.18013.5.1".to_string()),
                                     ClaimPathElement::String("resident_country".to_string())
                                 ]),
-                                values: None
+                                values: None,
+                                intent_to_retain: None,
                             }
                         ]),
                         claim_sets: None
@@ -701,12 +757,14 @@ mod tests {
                             ClaimQuery {
                                 id: None,
                                 path: test_claim_path(vec![ClaimPathElement::String("given_name".to_string())]),
-                                values: None
+                                values: None,
+                                intent_to_retain: None,
                             },
                             ClaimQuery {
                                 id: None,
                                 path: test_claim_path(vec![ClaimPathElement::String("family_name".to_string())]),
-                                values: None
+                                values: None,
+                                intent_to_retain: None,
                             },
                             ClaimQuery {
                                 id: None,
@@ -714,7 +772,8 @@ mod tests {
                                     ClaimPathElement::String("address".to_string()),
                                     ClaimPathElement::String("street_address".to_string())
                                 ]),
-                                values: None
+                                values: None,
+                                intent_to_retain: None,
                             }
                         ]),
                         claim_sets: None
@@ -732,12 +791,14 @@ mod tests {
                             ClaimQuery {
                                 id: None,
                                 path: test_claim_path(vec![ClaimPathElement::String("given_name".to_string())]),
-                                values: None
+                                values: None,
+                                intent_to_retain: None,
                             },
                             ClaimQuery {
                                 id: None,
                                 path: test_claim_path(vec![ClaimPathElement::String("family_name".to_string())]),
-                                values: None
+                                values: None,
+                                intent_to_retain: None,
                             },
                             ClaimQuery {
                                 id: None,
@@ -745,7 +806,8 @@ mod tests {
                                     ClaimPathElement::String("address".to_string()),
                                     ClaimPathElement::String("street_address".to_string())
                                 ]),
-                                values: None
+                                values: None,
+                                intent_to_retain: None,
                             }
                         ]),
                         claim_sets: None
@@ -763,12 +825,14 @@ mod tests {
                             ClaimQuery {
                                 id: None,
                                 path: test_claim_path(vec![ClaimPathElement::String("family_name".to_string())]),
-                                values: None
+                                values: None,
+                                intent_to_retain: None,
                             },
                             ClaimQuery {
                                 id: None,
                                 path: test_claim_path(vec![ClaimPathElement::String("given_name".to_string())]),
-                                values: None
+                                values: None,
+                                intent_to_retain: None,
                             }
                         ]),
                         claim_sets: None
@@ -786,17 +850,20 @@ mod tests {
                             ClaimQuery {
                                 id: None,
                                 path: test_claim_path(vec![ClaimPathElement::String("postal_code".to_string())]),
-                                values: None
+                                values: None,
+                                intent_to_retain: None,
                             },
                             ClaimQuery {
                                 id: None,
                                 path: test_claim_path(vec![ClaimPathElement::String("locality".to_string())]),
-                                values: None
+                                values: None,
+                                intent_to_retain: None,
                             },
                             ClaimQuery {
                                 id: None,
                                 path: test_claim_path(vec![ClaimPathElement::String("region".to_string())]),
-                                values: None
+                                values: None,
+                                intent_to_retain: None,
                             }
                         ]),
                         claim_sets: None
@@ -813,7 +880,8 @@ mod tests {
                         claims: Some(vec![ClaimQuery {
                             id: None,
                             path: test_claim_path(vec![ClaimPathElement::String("rewards_number".to_string())]),
-                            values: None
+                            values: None,
+                            intent_to_retain: None,
                         }]),
                         claim_sets: None
                     },
@@ -1030,6 +1098,7 @@ mod tests {
                 id: None,
                 path: test_claim_path(vec![ClaimPathElement::String("line_number".to_string())]),
                 values: None,
+                intent_to_retain: None,
             }]),
             claim_sets: None,
         };
@@ -1054,11 +1123,13 @@ mod tests {
                     id: Some("basho".to_string()),
                     path: test_claim_path(vec![ClaimPathElement::String("last_name".to_string())]),
                     values: None,
+                    intent_to_retain: None,
                 },
                 ClaimQuery {
                     id: Some("casho".to_string()),
                     path: test_claim_path(vec![ClaimPathElement::String("first_name".to_string())]),
                     values: Some(test_claim_values(vec![ClaimValue::String("Matsuo".to_string())])),
+                    intent_to_retain: None,
                 },
             ]),
             claim_sets: Some(vec![vec!["basho".to_string(), "casho".to_string()]]),
