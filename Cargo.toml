@@ -56,6 +56,13 @@ tracing = { version = "0.1", default-features = false, features = ["attributes",
 url = { version = "2", features = ["serde"] }
 utoipa = "6.0"
 
+[lints]
+workspace = true
+
+[workspace.lints.clippy]
+# Tests are exempt (`allow-unwrap-in-tests` in `clippy.toml`).
+unwrap_used = "warn"
+
 [features]
 # The features of the same name of the crates: see `oid4vc-core`.
 default = ["secp256k1"]

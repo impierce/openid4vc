@@ -36,7 +36,10 @@ pub struct CredentialIssuerManager<S: Storage> {
 impl<S: Storage> CredentialIssuerManager<S> {
     pub fn new(listener: Option<TcpListener>, storage: S, subject: Arc<dyn Subject>) -> Result<Self> {
         // `TcpListener::bind("127.0.0.1:0")` will bind to a random port.
-        let listener = listener.unwrap_or_else(|| TcpListener::bind("127.0.0.1:0").unwrap());
+        let listener = match listener {
+            Some(listener) => listener,
+            None => TcpListener::bind("127.0.0.1:0")?,
+        };
         let issuer_url: Url = format!("http://{:?}", listener.local_addr()?).parse()?;
         let proof_signing_algorithms = vec![JwsAlgorithm::EdDSA, JwsAlgorithm::ES256];
         Ok(Self {

@@ -421,8 +421,7 @@ Thin, opinionated wrappers plus the only server in the workspace:
 
 Named so that work on them is deliberate, not accidental:
 
-- **Error handling**: much of the public API returns `anyhow::Result`, and the crate code has
-  several hundred `unwrap`/`expect` calls, some in parsing paths. Issue #78 (OID4VC error
+- **Error handling**: much of the public API returns `anyhow::Result`. Issue #78 (OID4VC error
   responses) is the umbrella for moving to typed errors that map to the specifications' error
   responses.
 - **Validator coverage**: `VpTokenValidator` handles `jwt_vc_json`, `dc+sd-jwt` and `vc+sd-jwt`;
@@ -435,7 +434,7 @@ Named so that work on them is deliberate, not accidental:
   (issue #8); `client_metadata_uri` is not resolved for syntax types (TODO); draft 13 is old.
 - **Signed metadata**: `signed_metadata` is carried but not verified.
 - **Workspace-level lints absent** (`unsafe_code`, `missing_docs`, clippy `dbg_macro` and
-  friends). Tracked in [`PLAN.md`](PLAN.md), Phase D.
+  friends; only `unwrap_used` is set). Tracked in [`PLAN.md`](PLAN.md), Phase D.
 
 ### identity-kit migration map
 

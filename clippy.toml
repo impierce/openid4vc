@@ -1,0 +1,2 @@
+# `clippy::unwrap_used` is for the libraries: a test may panic.
+allow-unwrap-in-tests = true

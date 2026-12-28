@@ -750,5 +750,7 @@ where
     Ok(URL_SAFE_NO_PAD.encode(serde_json::to_vec(value)?.as_slice()))
 }
 
-#[cfg(all(test, feature = "test-utils"))]
+// Two attributes, not `all(…)`: clippy knows a test module by a plain `cfg(test)`.
+#[cfg(test)]
+#[cfg(feature = "test-utils")]
 mod tests;

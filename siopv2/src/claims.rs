@@ -5,6 +5,7 @@ use oid4vc_core::{
 };
 use serde::{Deserialize, Deserializer, Serialize};
 use serde_with::skip_serializing_none;
+use std::str::FromStr;
 
 /// Functions as the `claims` parameter inside a [`oid4vc_core::authorization_request::AuthorizationRequest`].
 #[derive(Default, Debug, Clone, PartialEq, Serialize, Deserialize)]
@@ -21,11 +22,19 @@ impl TryFrom<serde_json::Value> for ClaimRequests {
     }
 }
 
+impl FromStr for ClaimRequests {
+    type Err = anyhow::Error;
+
+    fn from_str(value: &str) -> Result<Self, Self::Err> {
+        serde_json::from_str(value).map_err(Into::into)
+    }
+}
+
 impl TryFrom<&str> for ClaimRequests {
     type Error = anyhow::Error;
 
     fn try_from(value: &str) -> Result<Self, Self::Error> {
-        serde_json::from_str(value).map_err(Into::into)
+        value.parse()
     }
 }
 

@@ -56,3 +56,6 @@ secp256k1 = ["identity-kit/secp256k1"]
 # `KeyStoreSubject` signs with a key of identity-kit's `InMemoryKeyStore`.
 test-utils = ["identity-kit/in-memory"]
 utoipa = ["dep:utoipa"]
+
+[lints]
+workspace = true

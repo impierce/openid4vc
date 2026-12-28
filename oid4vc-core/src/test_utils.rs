@@ -26,7 +26,7 @@ pub struct TestSubject {
 impl Default for TestSubject {
     fn default() -> Self {
         TestSubject {
-            did: identity_kit::did::Did::parse("did:test:123").unwrap(),
+            did: identity_kit::did::Did::parse("did:test:123").expect("a constant DID"),
             key_id: String::default(),
         }
     }

@@ -48,7 +48,7 @@ specification family: five published crates and one unpublished facade.
   --all-features --locked -- -D warnings` and `RUSTDOCFLAGS="-D warnings" cargo doc --no-deps
   --workspace --all-features --locked` clean (bare URLs in doc comments go in `<...>`). New
   library code returns errors instead of panicking; don't add `unwrap`/`expect` to parsers or
-  validators. A new parser or wire type gets a fuzz target or joins an existing one
+  validators. `unwrap()` is a clippy warning outside tests. A new parser or wire type gets a fuzz target or joins an existing one
   (`fuzz/README.md`).
 - Pull request titles are Conventional Commits with `!` for breaking changes, scoped with the
   crate name when the change is in one crate (`feat(oid4vp): ...`). Pull requests are

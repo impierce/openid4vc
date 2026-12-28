@@ -311,7 +311,10 @@ impl Wallet {
                     .first()
                     .map(ToString::to_string)
                     .ok_or(anyhow!("No supported subject syntax types found."))?,
-                self.proof_signing_alg_values_supported[0],
+                *self
+                    .proof_signing_alg_values_supported
+                    .first()
+                    .ok_or_else(|| anyhow!("Wallet does not support any signing algorithms"))?,
             )
             .await?;
 
@@ -1392,6 +1395,24 @@ pub mod tests {
 
         // An issuer taking only the other algorithm gets no `jwk` proof.
         assert!(select(&taking(&["RS256"]), ProofKeyReference::Jwk).is_err());
+    }
+
+    #[tokio::test]
+    async fn get_authorization_code_without_a_signing_algorithm_is_an_error() {
+        let wallet: Wallet = Wallet::new(Arc::new(TestSubject::default()), vec!["did:test"], vec![]).unwrap();
+
+        let error = wallet
+            .get_authorization_code(
+                "https://example.com/authorize".parse().unwrap(),
+                vec![],
+                None,
+                None,
+                None,
+            )
+            .await
+            .unwrap_err();
+
+        assert_eq!(error.to_string(), "Wallet does not support any signing algorithms");
     }
 
     #[test]

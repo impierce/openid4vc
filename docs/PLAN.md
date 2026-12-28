@@ -331,8 +331,9 @@ pull request (#168).
 - `edition = "2024"` via `cargo fix --edition`. (`lazy_static` → `LazyLock` and dropping `derivative`
   and `paste` came with #169; `thiserror 2`, `jsonwebtoken 11`, one `serde_with`, `axum 0.8` and
   `wiremock 0.6` with the dependency update that replaced the open Dependabot PRs.)
-- Reduce `unwrap`/`expect` in `*/src` (395 today): the protocol parsers should return errors; the
-  OID4VC error responses issue (#78) is the natural umbrella.
+- `unwrap`/`expect` in library code: done (#184). No `unwrap` is left outside tests, which
+  `clippy::unwrap_used` enforces; an `expect` states why it cannot fail. Mapping errors to the
+  specifications' error responses is issue #78.
 - identity-kit migration: done (#170, #172, #173, #174; the `deny.toml` leftovers went with #168).
 - Triage the 2023 issue backlog with `/triage` into `ready-for-agent` / `ready-for-human` /
   `wontfix`, and close or merge #93 and #124.
