@@ -897,8 +897,8 @@ async fn a_key_the_header_carries_is_not_verified_with_where_the_key_comes_from_
         assert!(error.contains("signature verification failed"), "{error}");
     }
 
-    // The header is read all the same: a `jwk` that is no JWK makes it malformed.
-    for jwk in ["{}", r#"{"kty":7}"#, r#"{"kty":"OKP","key_ops":"verify"}"#] {
+    // The header is read all the same: a `jwk` that is no JWK, `null` included, makes it malformed.
+    for jwk in ["null", "{}", r#"{"kty":7}"#, r#"{"kty":"OKP","key_ops":"verify"}"#] {
         let jwt = unsigned(&format!(r#"{{"alg":"EdDSA","kid":"{KID}","jwk":{jwk}}}"#));
         let verifier = Permissive::default();
         for refused in [
@@ -910,8 +910,6 @@ async fn a_key_the_header_carries_is_not_verified_with_where_the_key_comes_from_
         }
         assert_eq!(verifier.count(), 0, "{jwk}");
     }
-    let jwt = unsigned(&format!(r#"{{"alg":"EdDSA","kid":"{KID}","jwk":null}}"#));
-    assert!(decode::<Value>(&jwt, &key, ALL, &Permissive::default()).is_ok());
 }
 
 // The verifier.

@@ -437,8 +437,9 @@ impl Wallet {
     }
 
     /// How the key proof for `credential_configuration` names the Wallet's key. By `kid`, unless the Credential Issuer
-    /// binds credentials to none of the Wallet's subject syntax types but does bind them to a JWK
-    /// (`cryptographic_binding_methods_supported` has `jwk`): then by `jwk`, the key itself.
+    /// binds credentials to none of the Wallet's subject syntax types but does bind them to a key itself
+    /// (`cryptographic_binding_methods_supported` has `jwk`, or `cose_key` as for an mdoc): then by `jwk`, which is how a
+    /// JWT key proof carries a key, whatever the representation it has in the credential.
     fn select_proof_key_reference(
         &self,
         credential_configuration: &CredentialConfigurationsSupportedObject,
@@ -453,7 +454,11 @@ impl Wallet {
                     .any(|supported| is_bound_to(supported, &binding_method))
             });
 
-        if !binds_to_a_supported_syntax_type && binding_methods.iter().any(|binding_method| binding_method == "jwk") {
+        let binds_to_a_key = binding_methods
+            .iter()
+            .any(|binding_method| matches!(binding_method.as_str(), "jwk" | "cose_key"));
+
+        if !binds_to_a_supported_syntax_type && binds_to_a_key {
             ProofKeyReference::Jwk
         } else {
             ProofKeyReference::Kid
@@ -886,7 +891,7 @@ pub mod tests {
     }
 
     #[test]
-    fn key_proof_names_the_key_by_jwk_only_for_an_issuer_binding_to_jwk_and_no_supported_syntax_type() {
+    fn key_proof_names_the_key_by_jwk_only_for_an_issuer_binding_to_a_key_and_no_supported_syntax_type() {
         let wallet: Wallet = Wallet::new(
             Arc::new(TestSubject::default()),
             vec!["did:test"],
@@ -899,11 +904,13 @@ pub mod tests {
         // As before: no binding methods, one of the Wallet's, or none the Wallet knows.
         assert_eq!(key_reference(&[]), ProofKeyReference::Kid);
         assert_eq!(key_reference(&["did:test"]), ProofKeyReference::Kid);
-        assert_eq!(key_reference(&["cose_key"]), ProofKeyReference::Kid);
+        assert_eq!(key_reference(&["did:other"]), ProofKeyReference::Kid);
         // An issuer that takes both gets the Wallet's own syntax type.
         assert_eq!(key_reference(&["jwk", "did:test"]), ProofKeyReference::Kid);
+        assert_eq!(key_reference(&["cose_key", "did:test"]), ProofKeyReference::Kid);
 
         assert_eq!(key_reference(&["jwk"]), ProofKeyReference::Jwk);
+        assert_eq!(key_reference(&["cose_key"]), ProofKeyReference::Jwk);
         assert_eq!(key_reference(&["jwk", "cose_key", "did:other"]), ProofKeyReference::Jwk);
 
         // A DID method matches by its name, with or without a namespace on either side.
@@ -969,6 +976,10 @@ pub mod tests {
         let wallet = wallet_with(vec!["did:other", "did:test"]);
         assert_eq!(
             selected(&wallet, &["cose_key"]),
+            (ProofKeyReference::Jwk, "did:other".to_string())
+        );
+        assert_eq!(
+            selected(&wallet, &["did:unknown"]),
             (ProofKeyReference::Kid, "did:other".to_string())
         );
         assert_eq!(

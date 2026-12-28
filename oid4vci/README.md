@@ -40,7 +40,7 @@ OID4VCI Spec Coverage
 | **Credential Formats**                | A.1.1     | Support for `jwt_vc_json` format                                               |     ✅      |
 | **Credential Formats**                | A.1.2     | Support for `ldp_vc` format                                                    |     ❌      |
 | **Credential Formats**                | A.1.3     | Support for `jwt_vc_json-ld` format                                            |     ❌      |
-| **Credential Formats**                | A.2       | Support for `mso_mdoc` format                                                  |     ❌      |
+| **Credential Formats**                | A.2       | Support for `mso_mdoc` format                                                  |     ✅      |
 | **Credential Formats**                | A.3       | Support for `dc+sd-jwt` format                                                 |     ✅      |
 | **4 — Credential Offer**              | 4.1       | Support for Credential Offer object                                            |     ✅      |
 | **4 — Credential Offer**              | 4.1.1     | `credential_issuer` field in offer                                             |     ✅      |

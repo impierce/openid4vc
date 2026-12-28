@@ -74,8 +74,9 @@ impl CredentialIssuer {
     /// - A proof that names its key by `kid` is verified with the key `validator` finds for it, as in
     ///   [`CredentialIssuer::validate_proofs`].
     /// - A proof that names its key by value (a `jwk` header and no `kid`) is verified with that key, and only when
-    ///   `cryptographic_binding_methods_supported` of this Credential Configuration has `jwk`. For any other
-    ///   configuration it is refused, also when another configuration of this Credential Issuer binds to `jwk`. The
+    ///   `cryptographic_binding_methods_supported` of this Credential Configuration has `jwk`, or `cose_key` as for an
+    ///   mdoc, which holds the same key in another representation. For any other configuration it is refused, also
+    ///   when another configuration of this Credential Issuer binds to `jwk`. The
     ///   key is an Ed25519, a P-256 or an ML-DSA key ([`jwt::JWK_ALGORITHMS`]); an ML-DSA key has to be an `AKP` key
     ///   of the parameter set the proof is signed with ([`jwt::decode_with_jwk`]).
     ///
@@ -110,10 +111,10 @@ impl CredentialIssuer {
             .credential_configurations_supported
             .get(credential_configuration_id)
             .ok_or_else(|| anyhow::anyhow!("Unknown Credential Configuration `{credential_configuration_id}`"))?;
-        let binds_to_a_jwk = credential_configuration
+        let binds_to_a_key = credential_configuration
             .cryptographic_binding_methods_supported
             .iter()
-            .any(|binding_method| binding_method == "jwk");
+            .any(|binding_method| matches!(binding_method.as_str(), "jwk" | "cose_key"));
         // The algorithms listed for `jwt` proofs narrow what the issuer accepts, and never widen it.
         let listed_algorithms = credential_configuration
             .proof_types_supported
@@ -147,7 +148,7 @@ impl CredentialIssuer {
 
             let validated_proof = if header.has("jwk") {
                 anyhow::ensure!(
-                    binds_to_a_jwk,
+                    binds_to_a_key,
                     "The Credential Configuration `{credential_configuration_id}` does not bind to a JWK: a key proof \
                      has to name its key by `kid`"
                 );
@@ -351,6 +352,20 @@ mod tests {
             validated[0].proof_of_possession.nonce.as_deref(),
             Some("LarRGSbmUPYtRYO6BQ4yn8")
         );
+    }
+
+    #[tokio::test]
+    async fn a_jwk_proof_is_valid_for_a_configuration_binding_to_a_cose_key() {
+        use oid4vc_core::Verify as _;
+
+        let key = MockVerifier::new().public_key(KID).await.unwrap();
+
+        let validated = credential_issuer_binding(&[("Mdoc", &["cose_key"])])
+            .validate_proofs_for_configuration(proofs(ProofKeyReference::Jwk).await, validator(), "Mdoc", ALL)
+            .await
+            .unwrap();
+
+        assert_eq!(validated[0].key, ProofKey::Jwk(Box::new(key)));
     }
 
     #[tokio::test]

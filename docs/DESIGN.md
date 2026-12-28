@@ -277,7 +277,7 @@ The server is in `oid4vc-manager`.
 - **`Wallet`**: a `reqwest` client with retry middleware covering every endpoint above: fetch the
   offer, discover both metadata documents, PAR, authorize, token, nonce, credential (selecting the
   proof algorithm and subject syntax type the issuer supports, and naming the key by `jwk` for an
-  issuer that binds to a JWK and to none of the Wallet's syntax types, with an algorithm whose key
+  issuer that binds to a key (`jwk`, `cose_key`) and to none of the Wallet's syntax types, with an algorithm whose key
   has a JWK form here: EdDSA, ES256 and ML-DSA), interactive authorization
   and follow-up, notification.
 - **`utoipa`**: `ToSchema` on the wire types, tested against the generated OpenAPI document in
@@ -332,6 +332,14 @@ OID4VP 1.0 with DCQL. Presentation Exchange is gone, as in the specification.
   (per a `StatusPolicy`, `SkipUnsupported` by default), and DCQL evaluation of the decoded result.
   A `vc+sd-jwt` presentation JWT may carry `typ: JWT` instead of `vp+jwt`, as `jwt::encode` signs
   it and as presentations built with `identity_credential` did.
+- **mdoc** (`mdoc.rs`, ADR 0006): identity-kit has the format, this crate what binds a presentation to
+  an OpenID4VP request. `ResponseTarget` is the `response_uri` or `redirect_uri` and, for an encrypted
+  response, the verifier's key; with `client_id` and `nonce` it gives the `SessionTranscript` that the
+  wallet signs with identity-kit's `Document::sign`. `VpTokenValidator::validate_vp_token_sent_to`
+  takes the target and validates `mso_mdoc` presentations with identity-kit's `MdocValidator`, with
+  the document type of the query. The `KeyResolver` has to accept the certificate chain of the issuer.
+  An mdoc decodes to its issuer-signed data elements, by namespace and identifier. `validate_vp_token`
+  refuses an mdoc with holder binding.
 
 ## `siopv2`
 
@@ -425,8 +433,8 @@ Named so that work on them is deliberate, not accidental:
   several hundred `unwrap`/`expect` calls, some in parsing paths. Issue #78 (OID4VC error
   responses) is the umbrella for moving to typed errors that map to the specifications' error
   responses.
-- **Validator coverage**: `VpTokenValidator` handles `jwt_vc_json`, `dc+sd-jwt` and `vc+sd-jwt`;
-  `ldp_vc` and `mso_mdoc` return `UnsupportedFormat`. `trusted_authorities` are parsed but not
+- **Validator coverage**: `VpTokenValidator` handles `jwt_vc_json`, `dc+sd-jwt`, `vc+sd-jwt` and
+  `mso_mdoc` with a device signature; `ldp_vc` returns `UnsupportedFormat`. `trusted_authorities` are parsed but not
   verified: presentations for a query with them are rejected unless the verifier opts into
   `TrustedAuthoritiesPolicy::Ignore` (issue #191).
 - **Response modes**: `direct_post` and `direct_post.jwt` only; no signed responses (JARM), no

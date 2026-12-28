@@ -2,13 +2,18 @@
 #![allow(deprecated)]
 use crate::{
     VpToken,
-    dcql::dcql_query::{CredentialQueryId, DcqlQuery, Format},
+    dcql::dcql_query::{CredentialQueryId, DcqlQuery, Format, MetaTypes},
     dcql_evaluation::{DcqlEvaluationError, evaluate_dcql_query},
+    mdoc::{ResponseTarget, ThumbprintError},
     token::vp_token_builder::{VpTokenBuilderError, validate_presentation_submission},
 };
 use getset::Getters;
 use identity_kit::{
     jose::{DefaultVerifier, JwsError, JwsVerifier},
+    mdoc::{
+        DeviceResponse, IssuerSigned, MdocError, MdocValidationError, MdocValidationOptions, MdocValidator,
+        SessionTranscript,
+    },
     resolver::KeyResolver,
     sd_jwt_vc::{
         KeyBindingOptions, SdJwt, SdJwtCredentialV2, SdJwtCredentialValidator, SdJwtValidationError,
@@ -29,6 +34,7 @@ use std::{collections::HashMap, sync::Arc, time::Duration};
 use thiserror::Error;
 
 #[derive(Debug, Error)]
+#[non_exhaustive]
 pub enum VpTokenValidationError {
     #[error("Credential query with id `{0}` not found in DCQL query")]
     CredentialQueryNotFound(CredentialQueryId),
@@ -46,6 +52,18 @@ pub enum VpTokenValidationError {
     SdJwtParsingError(String),
     #[error("SD-JWT validation error: {0}")]
     SdJwtValidation(#[from] SdJwtValidationError),
+    #[error("mdoc parsing error: {0}")]
+    MdocParsing(#[from] MdocError),
+    #[error("mdoc validation error: {0}")]
+    MdocValidation(#[from] MdocValidationError),
+    #[error("The `DeviceResponse` has status {0}, not 0 (OK)")]
+    MdocResponseStatus(u64),
+    #[error(
+        "An mdoc is bound to where the response was sent: validate it with `VpTokenValidator::validate_vp_token_sent_to`"
+    )]
+    MissingResponseTarget,
+    #[error(transparent)]
+    Thumbprint(#[from] ThumbprintError),
     #[error("Decoded credentials should not be empty")]
     EmptyDecodedCredentials,
     #[error("Unsupported credential format")]
@@ -104,6 +122,7 @@ pub enum TrustedAuthoritiesPolicy {
 pub struct VpTokenValidator<R, V = DefaultVerifier> {
     jwt_presentation_validator: JwtPresentationValidator<Arc<R>, Arc<V>>,
     sd_jwt_credential_validator: SdJwtCredentialValidator<Arc<R>, Arc<V>>,
+    mdoc_validator: MdocValidator<Arc<R>, Arc<V>>,
     status_policy: StatusPolicy,
     trusted_authorities_policy: TrustedAuthoritiesPolicy,
     clock_skew_leeway: Duration,
@@ -126,8 +145,9 @@ impl<R: KeyResolver + 'static, V: JwsVerifier + 'static> VpTokenValidator<R, V> 
         Self {
             jwt_presentation_validator: JwtPresentationValidator::new(resolver.clone(), verifier.clone())
                 .with_status_check(status_check.clone()),
-            sd_jwt_credential_validator: SdJwtCredentialValidator::new(resolver, verifier)
-                .with_status_check(status_check),
+            sd_jwt_credential_validator: SdJwtCredentialValidator::new(resolver.clone(), verifier.clone())
+                .with_status_check(status_check.clone()),
+            mdoc_validator: MdocValidator::new(resolver, verifier).with_status_check(status_check),
             status_policy: StatusPolicy::SkipUnsupported,
             trusted_authorities_policy: TrustedAuthoritiesPolicy::Reject,
             clock_skew_leeway: DEFAULT_CLOCK_SKEW_LEEWAY,
@@ -166,13 +186,48 @@ impl<R: KeyResolver + 'static, V: JwsVerifier + 'static> VpTokenValidator<R, V> 
     ///    (`client_id`) and the `nonce` of the presentation or key binding JWT when holder binding is required.
     /// 5. Validating the credentials, their status included, and decoding them into a common format (`JsonObject`).
     /// 6. Evaluating the decoded credentials against the full logic of the `dcql_query` (including sets and claims).
-    #[tracing::instrument(level = "debug", err, skip(self, vp_token))]
+    ///
+    /// An mdoc with holder binding is bound to where the response was sent too, so a VP Token with one fails with
+    /// [`VpTokenValidationError::MissingResponseTarget`]:
+    /// [`validate_vp_token_sent_to`](Self::validate_vp_token_sent_to) validates it.
     pub async fn validate_vp_token(
         &self,
         dcql_query: &DcqlQuery,
         vp_token: &VpToken,
         client_id: &str,
         nonce: &str,
+    ) -> Result<DecodedVpToken, VpTokenValidationError> {
+        self.validate_vp_token_of_target(dcql_query, vp_token, client_id, nonce, None)
+            .await
+    }
+
+    /// Validate the provided [`VpToken`] as [`validate_vp_token`](Self::validate_vp_token) does, presentations in the
+    /// `mso_mdoc` format included: their device signature has to be made for a response to `target`
+    /// ([`ResponseTarget`]), with `client_id` and `nonce`.
+    ///
+    /// The issuer of an mdoc is identified by a certificate chain, so the [`KeyResolver`] has to accept one, as an
+    /// `X509Resolver` with the trusted certificate authorities does. An mdoc is decoded to the data elements its issuer
+    /// signed, by namespace and identifier; the elements the device signed itself are not part of the result.
+    pub async fn validate_vp_token_sent_to(
+        &self,
+        dcql_query: &DcqlQuery,
+        vp_token: &VpToken,
+        client_id: &str,
+        nonce: &str,
+        target: &ResponseTarget,
+    ) -> Result<DecodedVpToken, VpTokenValidationError> {
+        self.validate_vp_token_of_target(dcql_query, vp_token, client_id, nonce, Some(target))
+            .await
+    }
+
+    #[tracing::instrument(level = "debug", name = "validate_vp_token", err, skip(self, vp_token, target))]
+    async fn validate_vp_token_of_target(
+        &self,
+        dcql_query: &DcqlQuery,
+        vp_token: &VpToken,
+        client_id: &str,
+        nonce: &str,
+        target: Option<&ResponseTarget>,
     ) -> Result<DecodedVpToken, VpTokenValidationError> {
         tracing::info!(%client_id, "Validating VP token against DCQL query");
 
@@ -236,7 +291,20 @@ impl<R: KeyResolver + 'static, V: JwsVerifier + 'static> VpTokenValidator<R, V> 
                     )
                     .await?
                 }
-                _ => return Err(VpTokenValidationError::UnsupportedFormat),
+                Format::MsoMdoc => {
+                    let MetaTypes::MsoMdocMeta { doctype_value } = &credential_query.meta else {
+                        return Err(VpTokenValidationError::DcqlEvaluationFailed);
+                    };
+                    let transcript = if require_holder_binding {
+                        let target = target.ok_or(VpTokenValidationError::MissingResponseTarget)?;
+                        Some(target.session_transcript(client_id, nonce)?)
+                    } else {
+                        None
+                    };
+                    self.validate_mso_mdoc_presentations(presentations.as_slice(), doctype_value, transcript.as_ref())
+                        .await?
+                }
+                Format::LdpVc => return Err(VpTokenValidationError::UnsupportedFormat),
             };
 
             builder = builder.insert(credential_query_id.clone(), current_query_decoded_credentials)?;
@@ -364,6 +432,52 @@ impl<R: KeyResolver + 'static, V: JwsVerifier + 'static> VpTokenValidator<R, V> 
         Ok(decoded_credentials)
     }
 
+    /// Validates a list of presentations in `mso_mdoc` format, each a `DeviceResponse` with mdocs of type `doc_type`.
+    ///
+    /// With holder binding, the device signature of every mdoc has to cover `transcript`. Without one, only what the
+    /// issuer signed is validated.
+    #[tracing::instrument(level = "debug", err, skip(self, presentations, transcript))]
+    async fn validate_mso_mdoc_presentations(
+        &self,
+        presentations: &[StringOrObject],
+        doc_type: &str,
+        transcript: Option<&SessionTranscript>,
+    ) -> Result<Vec<JsonObject>, VpTokenValidationError> {
+        tracing::debug!(
+            count = presentations.len(),
+            require_holder_binding = transcript.is_some(),
+            "Validating mso_mdoc presentations"
+        );
+        let options = MdocValidationOptions::new()
+            .with_time(self.time_options())
+            .with_status(self.status_policy)
+            .with_doc_type(doc_type);
+        let mut decoded_credentials = vec![];
+        for presentation in presentations.iter() {
+            let response = DeviceResponse::from_base64url(as_str(presentation)?)?;
+            if response.status() != 0 {
+                return Err(VpTokenValidationError::MdocResponseStatus(response.status()));
+            }
+            if response.documents().is_empty() {
+                return Err(VpTokenValidationError::EmptyDecodedCredentials);
+            }
+            for document in response.documents() {
+                // TODO: verify whether issuer is trusted (through `trusted_authorities`).
+                let mdoc = match transcript {
+                    Some(transcript) => {
+                        self.mdoc_validator
+                            .validate_presentation(document, transcript, &options)
+                            .await?
+                            .mdoc
+                    }
+                    None => self.mdoc_validator.validate(document.issuer_signed(), &options).await?,
+                };
+                decoded_credentials.push(data_elements(&mdoc.issuer_signed)?);
+            }
+        }
+        Ok(decoded_credentials)
+    }
+
     /// Public helper to validate a credential JWT (VCDM 1.1), since this validator can also be used separately from
     /// the VP token validation process.
     #[tracing::instrument(level = "debug", err, skip(self, credential_jwt))]
@@ -452,6 +566,11 @@ fn as_str(presentation: &StringOrObject) -> Result<&str, VpTokenValidationError>
 
 fn parse_sd_jwt(sd_jwt: &str) -> Result<SdJwt, VpTokenValidationError> {
     SdJwt::parse(sd_jwt).map_err(|e| VpTokenValidationError::SdJwtParsingError(e.to_string()))
+}
+
+/// The data elements of `mdoc` as JSON, by namespace and identifier.
+fn data_elements(mdoc: &IssuerSigned) -> Result<JsonObject, VpTokenValidationError> {
+    Ok(mdoc.to_json().map_err(MdocError::from)?)
 }
 
 fn to_json_object(value: &impl Serialize) -> Result<JsonObject, VpTokenValidationError> {
@@ -743,6 +862,7 @@ mod tests {
                     )
                     .unwrap(),
                     values: None,
+                    intent_to_retain: None,
                 }]),
                 claim_sets: None,
             }],

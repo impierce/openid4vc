@@ -90,7 +90,8 @@ impl ClaimPathPointer {
     /// - nothing is left selected ([`ClaimPathProcessingError::NothingSelected`]), so the claim is not in the
     ///   credential.
     ///
-    /// TODO: Add semantics for ISO Mdoc credential format.
+    /// This is not the processing for an mdoc, whose claims are its data elements: OID4VP 1.0, Section 7.2 allows no
+    /// path but one of two strings.
     pub fn get_values_from_json(&self, json_data: &Value) -> Result<Vec<Value>, ClaimPathProcessingError> {
         let mut selection: Vec<&Value> = vec![json_data];
         for (index, component) in self.as_ref().iter().enumerate() {

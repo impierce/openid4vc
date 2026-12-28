@@ -1,12 +1,21 @@
 use crate::{
-    dcql::dcql_query::{ClaimQuery, CredentialQuery, CredentialQueryId, CredentialSetQuery, DcqlQuery, MetaTypes},
+    dcql::{
+        claims::mdoc_data_element,
+        dcql_query::{
+            ClaimQuery, CredentialQuery, CredentialQueryId, CredentialSetQuery, DcqlQuery, Format, MetaTypes,
+        },
+    },
     token::vp_token_validator::{DecodedPresentations, DecodedVpToken},
 };
+use identity_kit::mdoc::MDL_DOC_TYPE;
 use oid4vc_core::{
     JsonObject,
     claim_path_pointer::{ClaimPathProcessingError, ClaimValue, ClaimValues},
 };
 use serde_json::Value;
+
+/// The namespace of the data elements ISO/IEC 18013-5 defines for a mobile driving licence.
+const MDL_NAME_SPACE: &str = "org.iso.18013.5.1";
 
 /// Why a DCQL query could not be evaluated against a VP token.
 #[derive(Debug, Clone, PartialEq, Eq, thiserror::Error)]
@@ -21,6 +30,10 @@ pub enum DcqlEvaluationError {
         #[source]
         source: ClaimPathProcessingError,
     },
+    /// A claims query for an mdoc whose path is not a namespace and a data element identifier, two strings (OID4VP
+    /// 1.0, Section 7.2).
+    #[error("A claims query of credential query `{credential_query_id}` does not address a data element of an mdoc")]
+    MdocClaimPath { credential_query_id: CredentialQueryId },
 }
 
 /// Processing a dcql_query with credential sets as described in OID4VP - Section 6.4.2 Selecting Credentials:
@@ -134,12 +147,57 @@ fn evaluate_single_claim_query(
         Err(ClaimPathProcessingError::NothingSelected { .. }) => return Ok(false),
         Err(error) => return Err(error),
     };
-    Ok(match &claim_query.values {
-        Some(required_claim_values) => extracted_values
-            .iter()
-            .any(|extracted_val| matches_claim_values(extracted_val, required_claim_values)),
+    Ok(has_required_value(claim_query, extracted_values.iter()))
+}
+
+/// Whether one of the selected `values` is one `claim_query` asks for, if it asks for any.
+fn has_required_value<'a>(claim_query: &ClaimQuery, mut values: impl Iterator<Item = &'a Value>) -> bool {
+    match &claim_query.values {
+        Some(required_claim_values) => values.any(|value| matches_claim_values(value, required_claim_values)),
         None => true,
-    })
+    }
+}
+
+/// Whether `mdoc`, its elements by namespace and identifier, has the data element `claim_query` asks for, with one of
+/// its `values` if it has any (OID4VP 1.0, Section 7.2). `None` if the path does not address a data element.
+fn evaluate_mdoc_claim_query(claim_query: &ClaimQuery, meta: &MetaTypes, mdoc: &JsonObject) -> Option<bool> {
+    let (name_space, element) = mdoc_data_element(&claim_query.path)?;
+    let Some(elements) = mdoc.get(name_space).and_then(Value::as_object) else {
+        return Some(false);
+    };
+    let is_mdl = matches!(meta, MetaTypes::MsoMdocMeta { doctype_value } if doctype_value == MDL_DOC_TYPE)
+        && name_space == MDL_NAME_SPACE;
+    let value = elements
+        .get(element)
+        .or_else(|| is_mdl.then(|| mdl_age_attestation(elements, element)).flatten());
+    Some(value.is_some_and(|value| has_required_value(claim_query, std::iter::once(value))))
+}
+
+/// The element that answers the request for `element`, an `age_over_NN` a mobile driving licence does not have
+/// (ISO/IEC 18013-5, Section 7.2.5; OID4VP 1.0, Appendix B.2.5): the nearest `age_over_NN` of a higher age that is
+/// `true`, otherwise the nearest of a lower age that is `false`.
+fn mdl_age_attestation<'a>(elements: &'a JsonObject, element: &str) -> Option<&'a Value> {
+    let requested = age_over(element)?;
+    let attested = || {
+        elements
+            .iter()
+            .filter_map(|(element, value)| Some((age_over(element)?, value)))
+    };
+    let above = attested()
+        .filter(|(age, value)| *age >= requested && value.as_bool() == Some(true))
+        .min_by_key(|(age, _)| *age);
+    let below = attested()
+        .filter(|(age, value)| *age <= requested && value.as_bool() == Some(false))
+        .max_by_key(|(age, _)| *age);
+    above.or(below).map(|(_, value)| value)
+}
+
+/// The `NN` of an `age_over_NN` element, two digits.
+fn age_over(element: &str) -> Option<u8> {
+    let age = element.strip_prefix("age_over_")?;
+    (age.len() == 2 && age.bytes().all(|digit| digit.is_ascii_digit()))
+        .then(|| age.parse().ok())
+        .flatten()
 }
 
 /// Whether `decoded_presentations` answer `credential_query`: at most one presentation unless `multiple` is `true`, and
@@ -160,20 +218,15 @@ pub fn evaluate_credential_query(
     let mut all_match = true;
     for decoded_presentation in decoded_presentations.iter() {
         // TODO: Check `require_cryptographic_holder_binding`
-        let claims_match = matches_claims(credential_query, decoded_presentation).map_err(|source| {
-            DcqlEvaluationError::ClaimPath {
-                credential_query_id: credential_query.id.clone(),
-                source,
-            }
-        })?;
-        all_match &= matches_meta(&credential_query.meta, decoded_presentation) && claims_match;
+        let claims_match = matches_claims(credential_query, decoded_presentation)?;
+        all_match &= matches_meta(credential_query, decoded_presentation) && claims_match;
     }
     Ok(all_match)
 }
 
-/// Whether `decoded_presentation` has the type `meta` asks for.
-fn matches_meta(meta: &MetaTypes, decoded_presentation: &JsonObject) -> bool {
-    match meta {
+/// Whether `decoded_presentation` has the type `meta` of `credential_query` asks for.
+fn matches_meta(credential_query: &CredentialQuery, decoded_presentation: &JsonObject) -> bool {
+    match &credential_query.meta {
         MetaTypes::W3CFormatMeta { type_values } => {
             // For W3C Verifiable Credentials, check the "type" field in the credential
             let Some(credential_types) = decoded_presentation.get("type").and_then(|t| t.as_array()) else {
@@ -192,12 +245,9 @@ fn matches_meta(meta: &MetaTypes, decoded_presentation: &JsonObject) -> bool {
             .get("vct")
             .and_then(|v| v.as_str())
             .is_some_and(|vct_string| vct_values.iter().any(|required_vct| required_vct == vct_string)),
-        MetaTypes::MsoMdocMeta {
-            doctype_value: _doctype_value,
-        } => {
-            // TODO: Implement MSO mDoc type checking
-            true
-        }
+        // A decoded mdoc is its data elements, without its document type. `VpTokenValidator` decodes none of another
+        // type than `doctype_value`.
+        MetaTypes::MsoMdocMeta { .. } => credential_query.format == Format::MsoMdoc,
     }
 }
 
@@ -206,7 +256,7 @@ fn matches_meta(meta: &MetaTypes, decoded_presentation: &JsonObject) -> bool {
 fn matches_claims(
     credential_query: &CredentialQuery,
     decoded_presentation: &JsonObject,
-) -> Result<bool, ClaimPathProcessingError> {
+) -> Result<bool, DcqlEvaluationError> {
     // If claims is absent, the Verifier is requesting no claims that are selectively disclosable;
     // the Wallet MUST return only the claims that are mandatory to present (e.g., SD-JWT and Key Binding JWT for a Credential of format IETF SD-JWT VC).
     let claims = credential_query.claims.as_deref().unwrap_or(&[]);
@@ -214,11 +264,26 @@ fn matches_claims(
         return Ok(true);
     }
 
-    let presentation_value = serde_json::Value::Object(decoded_presentation.clone());
-    let satisfied = claims
-        .iter()
-        .map(|claim| evaluate_single_claim_query(claim, &presentation_value))
-        .collect::<Result<Vec<bool>, _>>()?;
+    let credential_query_id = || credential_query.id.clone();
+    let satisfied = if credential_query.format == Format::MsoMdoc {
+        claims
+            .iter()
+            .map(|claim| evaluate_mdoc_claim_query(claim, &credential_query.meta, decoded_presentation))
+            .collect::<Option<Vec<bool>>>()
+            .ok_or_else(|| DcqlEvaluationError::MdocClaimPath {
+                credential_query_id: credential_query_id(),
+            })?
+    } else {
+        let presentation_value = Value::Object(decoded_presentation.clone());
+        claims
+            .iter()
+            .map(|claim| evaluate_single_claim_query(claim, &presentation_value))
+            .collect::<Result<Vec<bool>, _>>()
+            .map_err(|source| DcqlEvaluationError::ClaimPath {
+                credential_query_id: credential_query_id(),
+                source,
+            })?
+    };
 
     // If claims is present, but claim_sets is absent, the Verifier requests all claims listed in claims.
     Ok(match &credential_query.claim_sets {
@@ -278,6 +343,104 @@ mod tests {
         super::evaluate_single_claim_query(claim_query, credential_json).unwrap()
     }
 
+    fn mdoc_query(doc_type: &str, claim: Value) -> CredentialQuery {
+        serde_json::from_value(json!({
+            "id": "mdoc",
+            "format": "mso_mdoc",
+            "meta": { "doctype_value": doc_type },
+            "claims": [claim]
+        }))
+        .unwrap()
+    }
+
+    fn decoded(presentation: Value) -> DecodedPresentations {
+        serde_json::from_value(json!([presentation])).unwrap()
+    }
+
+    /// ISO/IEC 18013-5, Section 7.2.5: a mobile driving licence without the `age_over_NN` asked for answers with
+    /// another one that tells as much.
+    #[test]
+    fn age_over_is_answered_by_the_nearest_attestation_that_implies_it() {
+        const MDL: &str = "org.iso.18013.5.1.mDL";
+        const NAME_SPACE: &str = "org.iso.18013.5.1";
+        let answers = |doc_type, name_space: &str, element: &str, values: Option<bool>, elements: Value| {
+            let mut claim = json!({ "path": [name_space, element] });
+            if let Some(value) = values {
+                claim["values"] = json!([value]);
+            }
+            evaluate_credential_query(&mdoc_query(doc_type, claim), &decoded(json!({ name_space: elements })))
+        };
+        let mdl = |element, values, elements| answers(MDL, NAME_SPACE, element, values, elements);
+
+        // Older than 25 implies older than 21, not older than 18 implies not older than 21.
+        assert!(mdl("age_over_21", Some(true), json!({ "age_over_25": true })));
+        assert!(mdl("age_over_21", Some(false), json!({ "age_over_18": false })));
+        assert!(!mdl("age_over_21", Some(true), json!({ "age_over_18": false })));
+        assert!(mdl("age_over_21", None, json!({ "age_over_25": true })));
+        // These imply nothing about 21.
+        assert!(!mdl(
+            "age_over_21",
+            None,
+            json!({ "age_over_18": true, "age_over_25": false })
+        ));
+        // The element itself goes first.
+        assert!(!mdl(
+            "age_over_21",
+            Some(true),
+            json!({ "age_over_21": false, "age_over_25": true })
+        ));
+        // Not another element, and only for a mobile driving licence and its namespace.
+        assert!(!mdl("age_over_5", None, json!({ "age_over_25": true })));
+        assert!(!mdl("age_in_years", None, json!({ "age_over_25": true })));
+        assert!(!answers(
+            "org.example",
+            NAME_SPACE,
+            "age_over_21",
+            None,
+            json!({ "age_over_25": true })
+        ));
+        assert!(!answers(
+            MDL,
+            "org.example",
+            "age_over_21",
+            None,
+            json!({ "age_over_25": true })
+        ));
+    }
+
+    #[test]
+    fn a_path_that_addresses_no_data_element_is_an_error() {
+        let presentation = decoded(json!({ "org.example": { "name": ["Doe"] } }));
+        for path in [
+            json!(["org.example"]),
+            json!(["org.example", 0]),
+            json!(["org.example", null]),
+            json!(["org.example", "name", 0]),
+            json!([0, "name"]),
+        ] {
+            let query = mdoc_query("org.example", json!({ "path": path }));
+            assert!(query.validate_all().is_err(), "{path}");
+            assert_eq!(
+                super::evaluate_credential_query(&query, &presentation),
+                Err(DcqlEvaluationError::MdocClaimPath {
+                    credential_query_id: query.id.clone()
+                }),
+                "{path}"
+            );
+        }
+        let query = mdoc_query("org.example", json!({ "path": ["org.example", "name"] }));
+        query.validate_all().unwrap();
+        assert!(evaluate_credential_query(&query, &presentation));
+    }
+
+    /// `doctype_value` says nothing about a credential of another format, so it does not match any.
+    #[test]
+    fn a_document_type_matches_no_credential_of_another_format() {
+        let mut query = mdoc_query("org.example", json!({ "path": ["name"] }));
+        query.format = Format::DcSdJwt;
+        assert!(!evaluate_credential_query(&query, &decoded(json!({ "name": "Doe" }))));
+    }
+
     #[test]
     fn test_get_value_from_json() {
         let testing_credential: Value = serde_json::from_str(TESTCREDENTIAL).unwrap();
@@ -301,6 +464,7 @@ mod tests {
             ])
             .unwrap(),
             values: Some(ClaimValues::try_new(vec![ClaimValue::String("Max".to_string())]).unwrap()),
+            intent_to_retain: None,
         };
         // Returns true
         assert!(evaluate_single_claim_query(&claim_query, &testing_credential["vc"]));
@@ -340,6 +504,7 @@ mod tests {
             ])
             .unwrap(),
             values: Some(ClaimValues::try_new(vec![ClaimValue::String("Max".to_string())]).unwrap()),
+            intent_to_retain: None,
         };
         // Returns false
         assert!(!evaluate_single_claim_query(&claim_query, &testing_credential));
